@@ -1,0 +1,81 @@
+import Ajv from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
+import {incidentResponseSchema} from '../gateway/incident-contracts.js';
+import {createHash,randomUUID} from 'node:crypto';
+import {existsSync,mkdirSync,readFileSync,writeFileSync,renameSync,unlinkSync,realpathSync,lstatSync,openSync,closeSync,fsyncSync,readdirSync} from 'node:fs';
+import {resolve,join,dirname,sep} from 'node:path';
+const hash=value=>createHash('sha256').update(value).digest('hex'),ref=value=>typeof value==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(value);
+const ajv=new Ajv({strict:true});addFormats(ajv);const validIncident=ajv.compile(incidentResponseSchema.properties.incidents.items);
+const uuid='[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}',incidentRef=new RegExp('^pwce:incident:'+uuid+'$');
+const maxMedia=64*1024*1024,mimes=new Set(['image/png','image/jpeg','video/mp4','video/webm']);
+const fail=(code,message=code)=>Object.assign(new Error(message),{code});
+function atomic(path,value){
+ const temp=path+'.'+randomUUID()+'.tmp';let fd;
+ try{fd=openSync(temp,'wx',0o600);writeFileSync(fd,value);fsyncSync(fd);closeSync(fd);fd=undefined;renameSync(temp,path);const directory=openSync(dirname(path),'r');try{fsyncSync(directory);}finally{closeSync(directory);}}
+ finally{if(fd!==undefined)closeSync(fd);if(existsSync(temp))unlinkSync(temp);}
+}
+// The recorder is a configured local/NVR adapter. No camera enrollment or activation API exists here.
+export class IncidentService{
+ #directory;#state;#recorder;#zones;#now;#quota;#timer;#busy=new Map();#closed=false;#fault=false;
+ constructor({directory,recorder=null,zones=[],quotaBytes,now=Date.now,automatic=true}={}){
+  if(!directory||!Number.isSafeInteger(quotaBytes)||quotaBytes<1024||quotaBytes>1024**4)throw fail('incident_configuration_invalid');
+  mkdirSync(directory,{recursive:true,mode:0o700});this.#directory=realpathSync(directory);for(let p=this.#directory;;p=dirname(p)){if(existsSync(join(p,'.git')))throw fail('incident_custody_must_be_outside_git');if(dirname(p)===p)break;}
+  this.#quota=quotaBytes;this.#now=now;this.#recorder=recorder;this.#zones=new Map();
+  for(const z of zones){if(!ref(z.zoneRef)||!ref(z.siteRef)||z.enabled!==true||z.recordingAuthorized!==true||!Array.isArray(z.eventClasses)||z.eventClasses.some(c=>!ref(c))||this.#zones.has(z.zoneRef))throw fail('incident_zone_invalid');const policy={preRollSeconds:30,postRollSeconds:60,maxSegmentSeconds:300,retentionDays:30,...z.policy};if(!Number.isInteger(policy.preRollSeconds)||policy.preRollSeconds<0||policy.preRollSeconds>120||!Number.isInteger(policy.postRollSeconds)||policy.postRollSeconds<1||policy.postRollSeconds>300||!Number.isInteger(policy.maxSegmentSeconds)||policy.maxSegmentSeconds<policy.preRollSeconds+policy.postRollSeconds||policy.maxSegmentSeconds>900||!Number.isInteger(policy.retentionDays)||policy.retentionDays<1||policy.retentionDays>30)throw fail('incident_policy_invalid');this.#zones.set(z.zoneRef,{...z,policy});}
+  const lock=join(this.#directory,'writer.lock');if(existsSync(lock)){let pid;try{pid=Number(readFileSync(lock,'utf8'));if(!Number.isInteger(pid)||pid<1)throw fail('incident_writer_lock_invalid');process.kill(pid,0);throw fail('incident_writer_active');}catch(error){if(error.code!=='ESRCH')throw error;unlinkSync(lock);}}writeFileSync(lock,String(process.pid),{flag:'wx',mode:0o600});
+  try{
+   const path=join(this.#directory,'incidents.json');
+   if(existsSync(path)&&(lstatSync(path).isSymbolicLink()||!lstatSync(path).isFile()||lstatSync(path).size>4*1024*1024))throw fail('incident_custody_invalid');
+   this.#state=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{version:1,incidents:[],events:{}};
+   if(this.#state.version!==1||!Array.isArray(this.#state.incidents)||this.#state.incidents.length>2000||!this.#state.events||typeof this.#state.events!=='object'||Array.isArray(this.#state.events)||Object.keys(this.#state.events).length>10000)throw fail('incident_custody_invalid');
+   const ids=new Set();for(const i of this.#state.incidents){
+    if(!validIncident(this.#projection(i))||!incidentRef.test(i.evidenceRef)||ids.has(i.evidenceRef)||!ref(i.siteRef)||!ref(i.zoneRef)||!ref(i.eventClass)||!Number.isInteger(i.attempts)||i.attempts<0||i.attempts>3||(i.state==='ready')!==!!i.media||Date.parse(i.windowStart)>Date.parse(i.windowEnd)||Date.parse(i.lastTriggerAt)<Date.parse(i.occurredAt)||i.media&&(Date.parse(i.media.actualStart)>Date.parse(i.media.actualEnd)||i.media.bytes>this.#quota))throw fail('incident_custody_invalid');
+    ids.add(i.evidenceRef);
+   }
+   for(const [id,e]of Object.entries(this.#state.events))if(!ref(id)||!e||!ids.has(e.evidenceRef)||!/^[a-f0-9]{64}$/.test(e.digest))throw fail('incident_custody_invalid');
+   this.expire();let used=this.#state.incidents.reduce((sum,i)=>sum+(i.media?.bytes??0),0);for(const i of this.#state.incidents.filter(i=>i.state==='ready').sort((a,b)=>a.occurredAt.localeCompare(b.occurredAt))){if(used<=this.#quota)break;used-=i.media.bytes;i.media=null;i.state='expired';i.limitations=['Capacity quota reached.'];this.#save();}this.#purge();
+  }catch(error){unlinkSync(lock);throw error;}
+  if(automatic){this.#timer=setInterval(()=>void this.tick().catch(()=>{this.#fault=true;}),500);this.#timer.unref();}
+ }
+ #save(){try{const value=JSON.stringify(this.#state);if(Buffer.byteLength(value)>4*1024*1024)throw fail('incident_metadata_limit');atomic(join(this.#directory,'incidents.json'),value);}catch(error){this.#fault=true;for(const c of this.#busy.values())c.abort();throw error;}}
+ #ensure(){if(this.#closed||this.#fault)throw fail('incident_custody_unavailable');}
+ status(){return {available:!this.#closed&&!this.#fault,recorderConfigured:!!this.#recorder,enrolledZones:this.#zones.size,pending:this.#state.incidents.filter(i=>i.state==='pending').length};}
+ #file(id){if(!incidentRef.test(id))throw fail('incident_reference_invalid');return join(this.#directory,id.slice('pwce:incident:'.length)+'.media');}
+ #projection(i){const {attempts:_attempts,...value}=i;return structuredClone(value);}
+ trigger({eventRef,siteRef,zoneRef,eventClass,occurredAt,summary}){
+  this.#ensure();const zone=this.#zones.get(zoneRef),at=Date.parse(occurredAt),now=this.#now();if(!zone||zone.siteRef!==siteRef||!zone.eventClasses.includes(eventClass)||!ref(eventRef)||!Number.isFinite(at)||at>now+500||now-at>10000||typeof summary!=='string'||summary.length<1||summary.length>1024)throw fail('incident_trigger_not_admitted');
+  const digest=hash(JSON.stringify({siteRef,zoneRef,eventClass,occurredAt,summary})),prior=Object.hasOwn(this.#state.events,eventRef)?this.#state.events[eventRef]:undefined;if(prior){if(prior.digest!==digest)throw fail('incident_event_identity_conflict');return this.get(prior.evidenceRef,[siteRef]);}
+  this.expire();if(this.#state.incidents.length>=2000||Object.keys(this.#state.events).length>=10000)throw fail('incident_capacity_exceeded');
+  const p=zone.policy,end=at+p.postRollSeconds*1000;let i=this.#state.incidents.find(i=>i.state==='pending'&&!this.#busy.has(i.evidenceRef)&&i.zoneRef===zoneRef&&i.eventClass===eventClass&&at<=Date.parse(i.windowEnd)&&Math.max(Date.parse(i.windowEnd),end)-Math.min(Date.parse(i.windowStart),at-p.preRollSeconds*1000)<=p.maxSegmentSeconds*1000);
+  if(i){i.windowStart=new Date(Math.min(Date.parse(i.windowStart),at-p.preRollSeconds*1000)).toISOString();i.lastTriggerAt=new Date(Math.max(Date.parse(i.lastTriggerAt),at)).toISOString();i.windowEnd=new Date(Math.max(Date.parse(i.windowEnd),end)).toISOString();}
+  else{i={evidenceRef:'pwce:incident:'+randomUUID(),siteRef,zoneRef,eventClass,state:'pending',occurredAt,lastTriggerAt:occurredAt,windowStart:new Date(at-p.preRollSeconds*1000).toISOString(),windowEnd:new Date(end).toISOString(),expiresAt:new Date(at+p.retentionDays*86400000).toISOString(),summary,media:null,limitations:[],attempts:0};this.#state.incidents.push(i);}
+  Object.defineProperty(this.#state.events,eventRef,{value:{digest,evidenceRef:i.evidenceRef},enumerable:true,writable:true,configurable:true});this.#save();return this.#projection(i);
+ }
+ list(siteRefs,limit=20){this.#ensure();if(!Array.isArray(siteRefs)||!Number.isInteger(limit)||limit<1||limit>50)throw fail('incident_query_invalid');this.expire();return this.#state.incidents.filter(i=>siteRefs.includes(i.siteRef)).sort((a,b)=>b.occurredAt.localeCompare(a.occurredAt)).slice(0,limit).map(i=>this.#projection(i));}
+ get(id,siteRefs){this.#ensure();this.expire();const i=this.#state.incidents.find(i=>i.evidenceRef===id&&siteRefs.includes(i.siteRef));if(!i)throw fail('incident_not_found');return this.#projection(i);}
+ media(id,siteRefs){const i=this.get(id,siteRefs);if(i.state!=='ready'||!i.media)throw fail('incident_media_'+i.state);const path=this.#file(id),canonical=realpathSync(path);if(!canonical.startsWith(this.#directory+sep)||!lstatSync(path).isFile()||lstatSync(path).isSymbolicLink()||lstatSync(path).size!==i.media.bytes)throw fail('incident_media_integrity');const bytes=readFileSync(path);if(hash(bytes)!==i.media.sha256)throw fail('incident_media_integrity');return {...i.media,bytes};}
+ #purge(){
+  try{const retained=new Set(this.#state.incidents.filter(i=>i.state==='ready').map(i=>i.evidenceRef.slice('pwce:incident:'.length)+'.media'));
+   for(const name of readdirSync(this.#directory))if((new RegExp('^'+uuid+'\\.media$').test(name)&&!retained.has(name))||new RegExp('^(incidents\\.json|'+uuid+'\\.media)\\.'+uuid+'\\.tmp$').test(name))unlinkSync(join(this.#directory,name));
+  }catch(error){this.#fault=true;for(const c of this.#busy.values())c.abort();throw error;}
+ }
+ expire(){
+  this.#ensure();const now=this.#now();let changed=false;
+  for(const i of this.#state.incidents)if(Date.parse(i.expiresAt)<=now&&i.state!=='expired'){i.state='expired';i.media=null;i.limitations=['Retention expired.'];this.#busy.get(i.evidenceRef)?.abort();changed=true;}
+  const keep=new Set(this.#state.incidents.filter(i=>i.state!=='expired'||now-Date.parse(i.expiresAt)<30*86400000).map(i=>i.evidenceRef));
+  if(keep.size!==this.#state.incidents.length){this.#state.incidents=this.#state.incidents.filter(i=>keep.has(i.evidenceRef));for(const [id,e]of Object.entries(this.#state.events))if(!keep.has(e.evidenceRef))delete this.#state.events[id];changed=true;}
+  if(changed)this.#save();this.#purge();
+ }
+ async tick(){if(this.#closed||this.#fault||this.#busy.size)return;this.expire();const i=this.#state.incidents.find(i=>i.state==='pending'&&Date.parse(i.windowEnd)<=this.#now());if(!i)return;if(i.attempts>=3){i.state='failed';i.limitations=['Recorder retry limit reached.'];this.#save();return;}i.attempts++;const zone=this.#zones.get(i.zoneRef);if(!zone||zone.siteRef!==i.siteRef||!zone.eventClasses.includes(i.eventClass)||!this.#recorder){i.state='failed';i.limitations=['No authorized recorder is configured.'];this.#save();return;}
+  const controller=new AbortController();this.#busy.set(i.evidenceRef,controller);let timeout;try{this.#save();
+   const expired=new Promise((_,reject)=>{controller.signal.addEventListener('abort',()=>reject(fail('recorder_cancelled')),{once:true});timeout=setTimeout(()=>{controller.abort();reject(fail('recorder_deadline'));},30000);});
+   const result=await Promise.race([this.#recorder.retain({idempotencyKey:i.evidenceRef,siteRef:i.siteRef,zoneRef:i.zoneRef,from:i.windowStart,to:i.windowEnd,maximumBytes:Math.min(maxMedia,this.#quota),signal:controller.signal}),expired]);
+   if(controller.signal.aborted||this.#closed||i.state!=='pending')throw fail('recorder_cancelled');const {bytes,mime,actualStart,actualEnd}=result??{},start=Date.parse(actualStart),end=Date.parse(actualEnd);if(!Buffer.isBuffer(bytes)||bytes.length<1||bytes.length>Math.min(maxMedia,this.#quota)||!mimes.has(mime)||!Number.isFinite(start)||!Number.isFinite(end)||start>end||start<Date.parse(i.windowStart)-1000||end>Date.parse(i.windowEnd)+1000)throw fail('recorder_evidence_invalid');
+   let used=this.#state.incidents.reduce((sum,r)=>sum+(r.media?.bytes??0),0);for(const old of this.#state.incidents.filter(r=>r.state==='ready').sort((a,b)=>a.occurredAt.localeCompare(b.occurredAt))){if(used+bytes.length<=this.#quota)break;used-=old.media.bytes;old.media=null;old.state='expired';old.limitations=['Capacity quota reached.'];this.#save();this.#purge();}
+   atomic(this.#file(i.evidenceRef),bytes);i.media={sha256:hash(bytes),bytes:bytes.length,mime,actualStart,actualEnd};i.state='ready';i.limitations=[];if(start>Date.parse(i.windowStart)+1000)i.limitations.push('Recorder did not supply the full requested pre-roll.');if(end<Date.parse(i.windowEnd)-1000)i.limitations.push('Recorder did not supply the full requested post-trigger window.');this.#save();
+  }catch{if(!this.#closed&&!this.#fault&&i.state==='pending'){i.state='failed';i.limitations=['Recorder retention failed. Evidence is unavailable; no success is inferred.'];this.#save();}}
+  finally{clearTimeout(timeout);this.#busy.delete(i.evidenceRef);}
+ }
+ retry(id,siteRefs){const snapshot=this.get(id,siteRefs),i=this.#state.incidents.find(i=>i.evidenceRef===snapshot.evidenceRef);if(i.state!=='failed'||i.attempts>=3)throw fail('incident_retry_unavailable');i.state='pending';i.limitations=[];this.#save();return this.#projection(i);}
+ close(){if(this.#closed)return;this.#closed=true;clearInterval(this.#timer);for(const c of this.#busy.values())c.abort();const lock=join(this.#directory,'writer.lock');if(existsSync(lock))unlinkSync(lock);}
+}

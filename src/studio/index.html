@@ -2,7 +2,7 @@
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PWCE Studio</title><link rel="stylesheet" href="/styles.css"></head>
 <body>
-  <header class="topbar"><div><p class="eyebrow">Personal World Context Engine</p><h1>PWCE Studio</h1></div><div><span class="environment-badge">Local development</span><button id="logout" class="button secondary" hidden>Sign out</button></div></header>
+  <header class="topbar"><div><p class="eyebrow">Personal World Context Engine</p><h1>PWCE Studio</h1></div><div><a class="button secondary" href="/incidents.html">Review incidents</a><span class="environment-badge">Local development</span><button id="logout" class="button secondary" hidden>Sign out</button></div></header>
   <main class="shell">
     <section id="auth-panel" class="card auth-panel" aria-labelledby="auth-title" hidden><p class="eyebrow">Human access</p><h2 id="auth-title">Sign in to PWCE Studio</h2><p class="muted">Use your local username and password. If you are recovering access, use one unused offline recovery code.</p><form id="auth-form"><label for="auth-username">Username</label><input id="auth-username" name="username" autocomplete="username"><label for="auth-password">Password</label><input id="auth-password" name="password" type="password" autocomplete="current-password"><label for="auth-recovery">Recovery code <span class="muted">(optional)</span></label><input id="auth-recovery" name="recoveryCode" autocomplete="one-time-code"><button class="button primary" type="submit">Sign in</button></form><div id="auth-error" class="action-result error" aria-live="polite"></div></section>
     <div id="studio-shell">

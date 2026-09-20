@@ -1,0 +1,29 @@
+{
+  "profileId": "pwce-incident-evidence.v1",
+  "profileVersion": "1.0.0",
+  "bundleId": "pwce-incident-evidence.bundle.v1",
+  "bundleVersion": "1.0.0",
+  "routes": {
+    "bundle": "/gateway/v1/incidents/bundle",
+    "query": "/gateway/v1/incidents",
+    "media": "/gateway/v1/incidents/media"
+  },
+  "authentication": {
+    "agentBearerRequired": true,
+    "authorityContextRequired": true,
+    "contractHeader": "X-PWCE-Incident-Contract",
+    "scopedSiteRequired": true,
+    "mediaRequiresConfiguredPrincipalPermission": true
+  },
+  "maximumRequestBytes": 8192,
+  "maximumResponseBytes": 131072,
+  "maximumMediaBytes": 67108864,
+  "semantics": {
+    "capture": "Read-only extension. It cannot activate a camera, enroll a zone, request arbitrary capture, select a recorder or change retention.",
+    "custody": "PWCE retains bounded event evidence through an independently configured recorder. Summaries contain opaque evidence references, never raw media or provider file paths.",
+    "review": "Media access is separately authorized on every read; pending, failed and expired evidence are explicit.",
+    "defaults": "An explicitly enabled zone without an earlier approved policy uses 30 seconds pre-roll, 60 seconds after last trigger, at most 300 seconds per segment, 30 days retention and an explicit byte quota. Recorder coverage limitations remain visible.",
+    "independence": "Recording and expiry have no dependency on LLM, avatar, endpoint or notification availability.",
+    "scope": "Each request matches the current authority context Assistant, endpoint, participants, audience and site; World identity and a bounded deadline are rechecked. Normal-mode evidence review grants no replay or recording authority."
+  }
+}

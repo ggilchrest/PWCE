@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pwce.local/contracts/incident-evidence-response-1.0.0.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "profileId",
+    "profileVersion",
+    "incidents"
+  ],
+  "properties": {
+    "profileId": {
+      "const": "pwce-incident-evidence.v1"
+    },
+    "profileVersion": {
+      "const": "1.0.0"
+    },
+    "incidents": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "evidenceRef",
+          "siteRef",
+          "zoneRef",
+          "eventClass",
+          "state",
+          "occurredAt",
+          "lastTriggerAt",
+          "windowStart",
+          "windowEnd",
+          "expiresAt",
+          "summary",
+          "media",
+          "limitations"
+        ],
+        "properties": {
+          "evidenceRef": {
+            "type": "string",
+            "pattern": "^pwce:incident:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
+          },
+          "siteRef": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "zoneRef": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "eventClass": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "ready",
+              "failed",
+              "expired"
+            ]
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastTriggerAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "windowStart": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "windowEnd": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "media": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "sha256",
+                  "bytes",
+                  "mime",
+                  "actualStart",
+                  "actualEnd"
+                ],
+                "properties": {
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 67108864
+                  },
+                  "mime": {
+                    "enum": [
+                      "image/png",
+                      "image/jpeg",
+                      "video/mp4",
+                      "video/webm"
+                    ]
+                  },
+                  "actualStart": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "actualEnd": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            ]
+          },
+          "limitations": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "maxLength": 256
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -62,7 +62,7 @@ export async function listAuthorizedSites({ store, siteRefs }) {
   return siteRefs.map((siteRef) => ({ siteRef, name: state.sites[siteRef]?.name ?? siteRef, sources: Object.values(state.sources).filter((source) => source.siteRef === siteRef).map((source) => ({ sourceRef: source.sourceRef, status: source.status, lastStatusReason: source.lastStatusReason ?? null })) }));
 }
 
-export async function createStudioHttpServer({ env = process.env, store, service } = {}) {
+export async function createStudioHttpServer({ env = process.env, store, service, incidents = null, incidentMediaPrincipals = [] } = {}) {
   const effectiveStore = store ?? new StateStore({ path: env.PWCE_STATE_PATH ?? join(root, ".dev", "pwce", "state.json") });
   const effectiveService = service ?? await createStudioService({ store: effectiveStore, env });
   const sessions = createStudioSessionRegistry();
@@ -79,7 +79,7 @@ export async function createStudioHttpServer({ env = process.env, store, service
   const gatewaySiteRefs = (env.PWCE_GATEWAY_SITE_REFS ?? effectiveService.siteRefs.join(",")).split(",").filter(Boolean);
   const dispatcherToken = env.PWCE_GATEWAY_DISPATCHER_TOKEN ?? null;
   if (dispatcherToken !== null && [configuredStudioToken, configuredPassword, ...(configuredRecoveryCodes ?? [])].includes(dispatcherToken)) throw new Error('trusted dispatcher credential must be distinct from Studio credentials');
-  const gatewayBinding = createGatewayHttpBinding({ dispatcherToken, store: effectiveStore, token: env.PWCE_GATEWAY_TOKEN ?? null, principalRef: gatewayPrincipalRef, siteRefs: gatewaySiteRefs, actionService: effectiveService.actionService });
+  const gatewayBinding = createGatewayHttpBinding({ incidents, incidentMediaPrincipals, dispatcherToken, store: effectiveStore, token: env.PWCE_GATEWAY_TOKEN ?? null, principalRef: gatewayPrincipalRef, siteRefs: gatewaySiteRefs, actionService: effectiveService.actionService });
   if (effectiveService.actionService) {
     effectiveService.actionService.registerGrant({ principalRef: "principal.studio", siteRefs: [effectiveService.siteRef], capabilityRefs: ["home.light.set_level"] });
     if (env.PWCE_GATEWAY_TOKEN) effectiveService.actionService.registerGrant({ principalRef: gatewayPrincipalRef, siteRefs: [effectiveService.siteRef], capabilityRefs: ["home.light.set_level"] });
@@ -127,6 +127,20 @@ export async function createStudioHttpServer({ env = process.env, store, service
           if (!fresh || fresh.principalRef !== studioContext.principalRef || (siteRef && !fresh.siteRefs.includes(siteRef))) throw Object.assign(new Error('Sign in again'), { code: 'authentication_required', statusCode: 401 });
           return fresh;
         };
+        if(url.pathname==='/api/incidents'||url.pathname.startsWith('/api/incidents/')){
+          if(!incidents)return json(res,503,errorPayload('Incident evidence is not configured.','incident_not_configured'));
+          // Anonymous development sessions cannot access retained camera evidence.
+          if(!configuredStudioToken&&!await studioAuth.hasAccount())return json(res,403,errorPayload('Configure local authentication before reviewing evidence.','incident_authentication_required'));
+          const siteRef=url.searchParams.get('siteRef');requireSite(siteRef);requireCurrentReview(siteRef);
+          if(req.method==='GET'&&url.pathname==='/api/incidents')return json(res,200,{...incidents.status(),incidents:incidents.list([siteRef])});
+          const match=/^\/api\/incidents\/(pwce%3Aincident%3A[a-f0-9-]+)\/(media|retry)$/i.exec(url.pathname);
+          if(!match)return json(res,404,errorPayload('Incident route not found.','incident_not_found'));
+          const evidenceRef=decodeURIComponent(match[1]);
+          if(!incidentMediaPrincipals.includes(studioContext.principalRef))return json(res,403,errorPayload('Incident review permission is required.','incident_media_permission_required'));
+          if(match[2]==='retry'&&req.method==='POST'){requireJsonContentType(req);const body=await readJsonObjectBody(req,1024);if(Object.keys(body).length)return json(res,422,errorPayload('No retry options are supported.','invalid_request'));requireCurrentReview(siteRef);return json(res,200,incidents.retry(evidenceRef,[siteRef]));}
+          if(match[2]==='media'&&req.method==='GET'){const media=incidents.media(evidenceRef,[siteRef]);requireCurrentReview(siteRef);res.writeHead(200,{...SECURITY_HEADERS,'content-type':media.mime,'content-length':media.bytes.length,'cache-control':'no-store','x-pwce-content-sha256':media.sha256});return res.end(media.bytes);}
+          return json(res,405,errorPayload('Method not allowed.','method_not_allowed'));
+        }
         if (req.method === "GET" && url.pathname === "/api/health") return json(res, 200, { ...(await getHealth(effectiveStore)), runtime: effectiveService.runtimeStatus() });
         if (req.method === "GET" && url.pathname === "/api/sites") {
           return json(res, 200, { sites: await listAuthorizedSites({ store: effectiveStore, siteRefs: studioContext.siteRefs }) });

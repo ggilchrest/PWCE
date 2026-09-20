@@ -1,0 +1,45 @@
+{
+  "profileId": "pwce-incident-evidence.v1",
+  "profileVersion": "1.0.0",
+  "bundleId": "pwce-incident-evidence.bundle.v1",
+  "bundleVersion": "1.0.0",
+  "routes": {
+    "bundle": "/gateway/v1/incidents/bundle",
+    "query": "/gateway/v1/incidents",
+    "media": "/gateway/v1/incidents/media"
+  },
+  "authentication": {
+    "agentBearerRequired": true,
+    "authorityContextRequired": true,
+    "contractHeader": "X-PWCE-Incident-Contract",
+    "scopedSiteRequired": true,
+    "mediaRequiresConfiguredPrincipalPermission": true
+  },
+  "maximumRequestBytes": 8192,
+  "maximumResponseBytes": 131072,
+  "maximumMediaBytes": 67108864,
+  "semantics": {
+    "capture": "Read-only extension. It cannot activate a camera, enroll a zone, request arbitrary capture, select a recorder or change retention.",
+    "custody": "PWCE retains bounded event evidence through an independently configured recorder. Summaries contain opaque evidence references, never raw media or provider file paths.",
+    "review": "Media access is separately authorized on every read; pending, failed and expired evidence are explicit.",
+    "defaults": "An explicitly enabled zone without an earlier approved policy uses 30 seconds pre-roll, 60 seconds after last trigger, at most 300 seconds per segment, 30 days retention and an explicit byte quota. Recorder coverage limitations remain visible.",
+    "independence": "Recording and expiry have no dependency on LLM, avatar, endpoint or notification availability.",
+    "scope": "Each request matches the current authority context Assistant, endpoint, participants, audience and site; World identity and a bounded deadline are rechecked. Normal-mode evidence review grants no replay or recording authority."
+  },
+  "digestAlgorithm": "sha256-ordered-path-bytes-v1",
+  "bundleDigest": "04a53ca17bcfa9b37d6863c0612675cb590ea48e1c5b2228b498a716cb54cfc4",
+  "artifacts": [
+    {
+      "path": "contracts/incident-evidence/profile.json",
+      "sha256": "ef7650ce7756d020528367b713ad83e49a99052a958cf0509a8dc98b99058987"
+    },
+    {
+      "path": "contracts/incident-evidence/request.schema.json",
+      "sha256": "c5e94dd380b11c8f4ad9b18e4c47dc385732bbc7a2134ce691e59b62417aff81"
+    },
+    {
+      "path": "contracts/incident-evidence/response.schema.json",
+      "sha256": "8d438136f170c86e07099eecf4bc1bc1c366c4252e6259de1822155a6ff70aa6"
+    }
+  ]
+}

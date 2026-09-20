@@ -1,3 +1,4 @@
+import {incidentEvidenceRequest} from './incident-evidence.js';
 import {approvalRecoveryContracts} from '../gateway/approval-recovery-contracts.js';
 import {admissionRecoveryContracts} from '../gateway/admission-recovery-contracts.js';
 import { admissionContracts, admissionSchema } from '../actions/admission-contracts.js';
@@ -62,7 +63,7 @@ function sse(res, result) {
   return writeEvent;
 }
 
-export function createGatewayHttpBinding({ store, token, dispatcherToken = null, principalRef = "agent.fixture", siteRefs = ["home.one"], actionService = null, gateway = null } = {}) {
+export function createGatewayHttpBinding({ store, token, dispatcherToken = null, principalRef = "agent.fixture", siteRefs = ["home.one"], actionService = null, gateway = null, incidents = null, incidentMediaPrincipals = [] } = {}) {
   if (dispatcherToken !== null && (typeof dispatcherToken !== 'string' || !/^[\x21-\x7e]{32,512}$/.test(dispatcherToken) || !token || sameSecret(dispatcherToken, token))) throw new Error('trusted dispatcher requires a distinct host secret and configured Agent authentication');
   gateway ??= new GatewayService({ store, actionService });
   if (token) gateway.registerPrincipal({ principalRef, token, siteRefs });
@@ -72,6 +73,12 @@ export function createGatewayHttpBinding({ store, token, dispatcherToken = null,
       if (!pathname.startsWith("/gateway/v1/")) return false;
       if (!token) { json(res, 503, gatewayError("gateway_token_not_configured")); return true; }
       const presentedToken = bearer(req);
+      if(pathname.startsWith('/gateway/v1/incidents')){
+        if(!sameSecret(presentedToken,token)){json(res,401,gatewayError('authentication_failed'));return true;}
+        try{if(await incidentEvidenceRequest({req,res,pathname,gateway,store,service:incidents,mediaPrincipals:incidentMediaPrincipals,token:presentedToken,json}))return true;json(res,404,gatewayError('not_found'));}
+        catch(error){json(res,error.status??(error.code==='incident_custody_unavailable'?503:error.code==='incident_not_found'?404:String(error.code).startsWith('incident_media_')?409:authError(error)),gatewayError(error.code??'incident_request_failed'));}return true;
+      }
+
       if (pathname === '/gateway/v1/approval-recovery' || pathname === '/gateway/v1/approval-recovery/bundle') {
         if (!sameSecret(presentedToken,token)) { json(res,401,gatewayError('authentication_failed'));return true; }
         if (pathname.endsWith('/bundle')) { json(res,req.method==='GET'?200:405,req.method==='GET'?approvalRecoveryContracts:gatewayError('method_not_allowed'));return true; }

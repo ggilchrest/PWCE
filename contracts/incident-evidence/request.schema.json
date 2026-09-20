@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pwce.local/contracts/incident-evidence-request-1.0.0.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "operation",
+    "authorityContextRef",
+    "siteRef",
+    "worldRef",
+    "executionEnvironmentRef",
+    "deadline",
+    "assistantRef",
+    "endpointRef",
+    "participantRefs",
+    "audienceRef"
+  ],
+  "properties": {
+    "operation": {
+      "enum": [
+        "list",
+        "get",
+        "media"
+      ]
+    },
+    "authorityContextRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "siteRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "evidenceRef": {
+      "type": "string",
+      "pattern": "^pwce:incident:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+    },
+    "worldRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "executionEnvironmentRef": {
+      "const": "normal"
+    },
+    "deadline": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "assistantRef": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "endpointRef": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "participantRefs": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      }
+    },
+    "audienceRef": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

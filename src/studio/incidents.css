@@ -1,0 +1,1 @@
+#incident-list {display:grid;gap:1rem;margin-top:1rem}#incident-list article {overflow-wrap:anywhere}#incident-list img,#incident-list video {display:block;max-width:100%;max-height:28rem;margin:1rem auto}#incident-site {max-width:26rem}#incident-list .details {grid-template-columns:repeat(auto-fit,minmax(15rem,1fr))}
