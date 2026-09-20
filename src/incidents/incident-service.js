@@ -29,7 +29,7 @@ export class IncidentService{
    this.#state=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{version:1,incidents:[],events:{}};
    if(this.#state.version!==1||!Array.isArray(this.#state.incidents)||this.#state.incidents.length>2000||!this.#state.events||typeof this.#state.events!=='object'||Array.isArray(this.#state.events)||Object.keys(this.#state.events).length>10000)throw fail('incident_custody_invalid');
    const ids=new Set();for(const i of this.#state.incidents){
-    if(!validIncident(this.#projection(i))||!incidentRef.test(i.evidenceRef)||ids.has(i.evidenceRef)||!ref(i.siteRef)||!ref(i.zoneRef)||!ref(i.eventClass)||!Number.isInteger(i.attempts)||i.attempts<0||i.attempts>3||(i.state==='ready')!==!!i.media||Date.parse(i.windowStart)>Date.parse(i.windowEnd)||Date.parse(i.lastTriggerAt)<Date.parse(i.occurredAt)||i.media&&(Date.parse(i.media.actualStart)>Date.parse(i.media.actualEnd)||i.media.bytes>this.#quota))throw fail('incident_custody_invalid');
+    if(!validIncident(this.#projection(i))||!incidentRef.test(i.evidenceRef)||ids.has(i.evidenceRef)||!ref(i.siteRef)||!ref(i.zoneRef)||!ref(i.eventClass)||!Number.isInteger(i.attempts)||i.attempts<0||i.attempts>3||(i.state==='ready')!==!!i.media||Date.parse(i.windowStart)>Date.parse(i.windowEnd)||Date.parse(i.lastTriggerAt)<Date.parse(i.occurredAt)||i.media&&(Date.parse(i.media.actualStart)>Date.parse(i.media.actualEnd)||i.media.bytes>maxMedia))throw fail('incident_custody_invalid');
     ids.add(i.evidenceRef);
    }
    for(const [id,e]of Object.entries(this.#state.events))if(!ref(id)||!e||!ids.has(e.evidenceRef)||!/^[a-f0-9]{64}$/.test(e.digest))throw fail('incident_custody_invalid');

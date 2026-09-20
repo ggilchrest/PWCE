@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 export const CURRENT_STATE_VERSION = 1;
 
@@ -43,6 +44,7 @@ export class StateStore {
   }
 
   async load() {
+    if(this.#path && existsSync(join(dirname(this.#path),"restore-quarantine.json")))throw new Error("Restored PWCE custody is quarantined; review fresh authority and source bindings before live use");
     if (this.#state) return structuredClone(this.#state);
     try {
       this.#state = migrateState(JSON.parse(await readFile(this.#path, "utf8")));
