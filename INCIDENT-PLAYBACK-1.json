@@ -1,0 +1,79 @@
+{
+  "schemaVersion": "1.0.0",
+  "status": "verified",
+  "claimClass": "incident-media-playback-privacy-component",
+  "recordedAt": "2026-09-20T23:58:27.388825Z",
+  "sourceRevision": "7cff7cf1d320f2c81234b55562f130800d1904da",
+  "consumerRevision": "5f83b9194521a190e71a072233f978e38ffe889c",
+  "compositionTestRevision": "e3e449ff2c160168360c9d6dab6de47737e6940d",
+  "checks": {
+    "pwce": {
+      "tests": 335,
+      "pass": 335,
+      "fail": 0,
+      "skipped": 0,
+      "durationMs": 1779.244709
+    },
+    "pwceValidate": "pass",
+    "composition": {
+      "tests": 108,
+      "pass": 108,
+      "fail": 0,
+      "skipped": 0,
+      "durationMs": 6937.359083
+    },
+    "nativeCleanInstall": {
+      "tests": 2,
+      "pass": 2,
+      "fail": 0,
+      "skipped": 0,
+      "durationMs": 8169.846625
+    },
+    "userDocumentation": {
+      "status": "verified",
+      "pages": 4,
+      "localLinks": 56,
+      "sharedStylesheet": true,
+      "qaLinkedInRelease": true,
+      "releaseIndexed": true,
+      "visual": "Generated clip screenshot from running PWCE page inspected; existing labels/layout unchanged."
+    }
+  },
+  "behavior": [
+    "Close cancels pending media downloads and fences stale completion/error state on each card.",
+    "Close and Hide explicitly pause video, remove its source, reset the media element and revoke the object URL before removing DOM.",
+    "Lifestream navigation out of Conversation and existing identity/session/audience/visibility cleanup release every loaded card. PWCE Hide/blur/visibility cleanup does the same.",
+    "A new explicit review can load media again. No evidence retention, deletion or authority grant is changed."
+  ],
+  "retainedFailures": [
+    "All four original rendered cases failed: Close during download reopened media, and removing/revoking a playing video did not pause it. Successor checks pass.",
+    "First packaged Mac run had 1/2 test-hook setup failures; moving the fetch hook after navigation corrected the harness. Final packaged clean-install run passes 2/2.",
+    "A clean-install test invocation omitted required environment variables and skipped both tests; that result is retained and excluded. The explicit environment successor passes without skips."
+  ],
+  "exclusions": [
+    "Real HTTP, DOM, decoded synthetic WebM and actual packaged Mac execution are verified; incident metadata, authority and media capture are fixtures. No microphone/camera or audible/perceptual/Human acceptance is implied.",
+    "Existing public incident bundle and authentication/authority semantics are unchanged. Current replay remains explicitly simulated; no live recorder was activated.",
+    "No backend or migration change; existing encrypted backup and isolated recovery remain valid at their separately recorded source. This repair does not claim a new backup/restore.",
+    "Guide v24 retains 18 journeys/172 actions/24 named-tab links. Current guide is static only; last full guide visual/browser remains v13 under URL policy. Original 24 Human-accepted journeys are unchanged.",
+    "Selected providers, current LS-S062 qualification, full presence/override composition, preserved performance/causal and physical/Human release gates stay open. No push, publication, cloud upload, shared service restart, personal learning or new sensor."
+  ],
+  "servedAssetSha256": "d6db46005d073c73ccea62af5f03828cfa8dfdf94dc5ab75d3ee93d4434b4501",
+  "operatorLocalEvidence": [
+    {
+      "name": "incident-playback-pwce.log",
+      "sha256": "326e28a37b865e50623a51c8e1b6d4489b7406da776b8e76e0936b4c10742757"
+    },
+    {
+      "name": "incident-playback-composition-final.log",
+      "sha256": "9b1ee04402d431b6337b163866c4d64bf2959aef44166b7d7bce3940baef0f93"
+    },
+    {
+      "name": "incident-playback-pwce-actual.json",
+      "sha256": "6fc60e772bfae67eacf0c528c5b94341c695854deb07536e765dbf1d48696a8f"
+    },
+    {
+      "name": "incident-playback-docs.json",
+      "sha256": "92152e8ae8f7818aabb6ac971df5c9af5c0b06dd6ffb608409ad820bcb1ab494"
+    }
+  ]
+}
