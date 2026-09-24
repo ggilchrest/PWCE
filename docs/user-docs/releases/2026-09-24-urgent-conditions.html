@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Read qualified urgent conditions — PWCE</title><link rel="stylesheet" href="../assets/docs.css"></head>
+<body><header class="doc-header"><a href="../manual/index.html">PWCE User Manual</a><span class="doc-meta">2026-09-24 · Development Batch 184 / XG-025</span></header><main>
+<h1>Read qualified urgent conditions</h1><h2>What changed</h2><p>A configured Assistant connection can now read a separate feed of conditions with their source, evidence, uncertainty, updates and expiry. Its receipt records the version received; it does not claim that you saw the condition or that it was resolved. No source or delivery is enabled by this update.</p>
+<h2>Why it matters</h2><p>Old or incomplete information cannot silently become a current urgent condition.</p>
+<h2>What to test</h2><ul><li><a href="../qa/inspect-local-context.html#urgent-conditions">QA: Qualified condition checks</a> — focus on synthetic lifecycle, stale and duplicate input, restart, scoped receipts and missing-history recovery.</li></ul>
+<h2>Where to read more</h2><p><a href="../manual/inspect-local-context.html#urgent-conditions">Read a qualified urgent condition</a>.</p>
+<h2>Screenshots updated</h2><p>None. No Studio controls or layout changed; existing screenshots remain accurate.</p>
+<h2>Known issues and follow-ups</h2><p>Actual source qualification, Assistant interruption policy, audience privacy during delivery, away access and Human usefulness remain separate acceptance work under XR-009. This update does not activate capture or notifications.</p>
+</main><footer class="doc-footer">PWCE release note · 2026-09-24</footer></body></html>
