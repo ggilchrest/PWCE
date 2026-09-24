@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Incident access records — PWCE</title><link rel="stylesheet" href="../assets/docs.css"><base target="pwceAcceptanceTarget"></head>
+<body><header class="doc-header"><a href="index.html">PWCE release notes</a><span class="doc-meta">2026-09-24 · Development Batch 185</span></header><main>
+<h1>Keep an access record before returning incident evidence</h1>
+<h2>What changed</h2><p>PWCE now saves a limited access record before returning incident details or media through Studio or an Assistant connection. If that record cannot be saved, evidence stays private and retention retries do not start. Permission and expiry are checked again after the record is saved.</p>
+<h2>Why it matters</h2><p>You can trace permitted and denied access without copying private recordings, event summaries or credentials into the access log.</p>
+<h2>What to test</h2><ul><li><a href="../qa/review-incidents.html">QA: Review incident evidence</a> — check normal review, unavailable access-record storage, restart and permission loss during a request using disposable records.</li></ul>
+<h2>Where to read more</h2><p><a href="../manual/review-incidents.html">Review incident evidence</a> — handling unavailable evidence and access records.</p>
+<h2>Screenshots updated</h2><p>None. No controls or layout changed; existing review screenshots remain accurate.</p>
+<h2>Known issues and follow-ups</h2><p>An access record does not prove that you saw or played the evidence. Actual camera evidence, away delivery and Human acceptance still require their separate checks. No source, camera or notification is enabled by this repair.</p>
+</main><footer class="doc-footer">PWCE release note · 2026-09-24</footer></body></html>

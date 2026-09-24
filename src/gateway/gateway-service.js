@@ -8,6 +8,7 @@ import { qualifyProjection } from "../domain/observation-service.js";
 import { getHealth } from "../runtime/health.js";
 import { actionFingerprint } from "../actions/approval-service.js";
 import { invocationEvidence } from "../actions/invocation-evidence.js";
+import { incidentAccessRecord } from '../incidents/access-audit.js';
 
 const PROFILE_ID = "pwce-agent-gateway.v1";
 const PROFILE_VERSION = "1.0.0";
@@ -710,6 +711,10 @@ export class GatewayService {
       transformationRefs: observation.provenance?.transformationRefs ?? [],
       limitations: ["Evidence is the accepted normalized observation; provider payload fields not retained after normalization are unavailable."]
     };
+  }
+
+  async auditIncidentAccess(details) {
+    await this.#audit('incident.access', incidentAccessRecord(details));
   }
 
   async #audit(type, details) {

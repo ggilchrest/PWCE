@@ -1,5 +1,6 @@
 import {urgentConditionRequest} from './urgent-conditions.js';
 import {incidentEvidenceRequest} from './incident-evidence.js';
+import {recordIncidentAccess} from '../incidents/access-audit.js';
 import {approvalRecoveryContracts} from '../gateway/approval-recovery-contracts.js';
 import {admissionRecoveryContracts} from '../gateway/admission-recovery-contracts.js';
 import { admissionContracts, admissionSchema } from '../actions/admission-contracts.js';
@@ -80,8 +81,7 @@ export function createGatewayHttpBinding({ store, token, dispatcherToken = null,
         catch(error){json(res,error.status??authError(error),gatewayError(error.code??'condition_request_failed'));}return true;
       }
       if(pathname.startsWith('/gateway/v1/incidents')){
-        if(!sameSecret(presentedToken,token)){json(res,401,gatewayError('authentication_failed'));return true;}
-        try{if(await incidentEvidenceRequest({req,res,pathname,gateway,store,service:incidents,mediaPrincipals:incidentMediaPrincipals,token:presentedToken,json}))return true;json(res,404,gatewayError('not_found'));}
+        try{if(!sameSecret(presentedToken,token)){if(pathname!=='/gateway/v1/incidents/bundle')await recordIncidentAccess(gateway,{transport:'gateway'},'denied','authentication_failed');json(res,401,gatewayError('authentication_failed'));return true;}if(await incidentEvidenceRequest({req,res,pathname,gateway,store,service:incidents,mediaPrincipals:incidentMediaPrincipals,token:presentedToken,json}))return true;json(res,404,gatewayError('not_found'));}
         catch(error){json(res,error.status??(error.code==='incident_custody_unavailable'?503:error.code==='incident_not_found'?404:String(error.code).startsWith('incident_media_')?409:authError(error)),gatewayError(error.code??'incident_request_failed'));}return true;
       }
 

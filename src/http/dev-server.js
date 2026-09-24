@@ -12,6 +12,7 @@ import { createGatewayHttpBinding } from "./gateway-server.js";
 import { MAX_TRANSPORT_BYTES, readJsonObjectBody, requireJsonContentType } from "./json-body.js";
 import { BasicAgent } from "../agent/basic-agent.js";
 import { SECURITY_HEADERS } from "./security-headers.js";
+import {recordIncidentAccess,withIncidentAccessAudit} from "../incidents/access-audit.js";
 
 const root = resolve(fileURLToPath(new URL("../../", import.meta.url)));
 const studioRoot = join(root, "src", "studio");
@@ -117,8 +118,15 @@ export async function createStudioHttpServer({ env = process.env, store, service
         }
         const cookies = parseCookies(req.headers.cookie);
         const studioContext = getStudioContext({ authorization: req.headers.authorization, cookie: cookies.pwce_studio_session, configuredToken: configuredStudioToken, sessions, siteRefs: effectiveService.siteRefs });
-        if (!studioContext) return json(res, configuredStudioToken ? 401 : 503, errorPayload(configuredStudioToken ? "studio_authentication_required" : "studio_token_not_configured", configuredStudioToken ? "authentication_required" : "configuration_unavailable"));
-        if (req.method === "POST" && cookies.pwce_studio_session && !isAllowedStudioOrigin(req.headers.origin, req.headers.host)) return json(res, 403, errorPayload("studio_origin_not_allowed", "origin_denied"));
+        const incidentRoute = url.pathname === '/api/incidents' || url.pathname.startsWith('/api/incidents/');
+        if (!studioContext) {
+          if (incidentRoute) await recordIncidentAccess(gatewayBinding.gateway,{transport:'studio'},'denied','authentication_failed');
+          return json(res, configuredStudioToken ? 401 : 503, errorPayload(configuredStudioToken ? "studio_authentication_required" : "studio_token_not_configured", configuredStudioToken ? "authentication_required" : "configuration_unavailable"));
+        }
+        if (req.method === "POST" && cookies.pwce_studio_session && !isAllowedStudioOrigin(req.headers.origin, req.headers.host)) {
+          if (incidentRoute) await recordIncidentAccess(gatewayBinding.gateway,{transport:'studio',authority:studioContext},'denied','scope_denied');
+          return json(res, 403, errorPayload("studio_origin_not_allowed", "origin_denied"));
+        }
         const jsonPost = req.method === "POST" && (url.pathname === "/api/agent/message" || url.pathname === "/api/actions/preview" || url.pathname === "/api/actions/dispatch" || url.pathname === "/api/approvals" || url.pathname.endsWith("/approve"));
         if (jsonPost) requireJsonContentType(req);
         const requireSite = (siteRef) => { if (!studioContext.siteRefs.includes(siteRef)) { const error = new Error("site is outside Studio authority"); error.code = "scope_denied"; error.statusCode = 403; throw error; } };
@@ -127,19 +135,34 @@ export async function createStudioHttpServer({ env = process.env, store, service
           if (!fresh || fresh.principalRef !== studioContext.principalRef || (siteRef && !fresh.siteRefs.includes(siteRef))) throw Object.assign(new Error('Sign in again'), { code: 'authentication_required', statusCode: 401 });
           return fresh;
         };
-        if(url.pathname==='/api/incidents'||url.pathname.startsWith('/api/incidents/')){
-          if(!incidents)return json(res,503,errorPayload('Incident evidence is not configured.','incident_not_configured'));
-          // Anonymous development sessions cannot access retained camera evidence.
-          if(!configuredStudioToken&&!await studioAuth.hasAccount())return json(res,403,errorPayload('Configure local authentication before reviewing evidence.','incident_authentication_required'));
-          const siteRef=url.searchParams.get('siteRef');requireSite(siteRef);requireCurrentReview(siteRef);
-          if(req.method==='GET'&&url.pathname==='/api/incidents')return json(res,200,{...incidents.status(),incidents:incidents.list([siteRef])});
-          const match=/^\/api\/incidents\/(pwce%3Aincident%3A[a-f0-9-]+)\/(media|retry)$/i.exec(url.pathname);
-          if(!match)return json(res,404,errorPayload('Incident route not found.','incident_not_found'));
-          const evidenceRef=decodeURIComponent(match[1]);
-          if(!incidentMediaPrincipals.includes(studioContext.principalRef))return json(res,403,errorPayload('Incident review permission is required.','incident_media_permission_required'));
-          if(match[2]==='retry'&&req.method==='POST'){requireJsonContentType(req);const body=await readJsonObjectBody(req,1024);if(Object.keys(body).length)return json(res,422,errorPayload('No retry options are supported.','invalid_request'));requireCurrentReview(siteRef);return json(res,200,incidents.retry(evidenceRef,[siteRef]));}
-          if(match[2]==='media'&&req.method==='GET'){const media=incidents.media(evidenceRef,[siteRef]);requireCurrentReview(siteRef);res.writeHead(200,{...SECURITY_HEADERS,'content-type':media.mime,'content-length':media.bytes.length,'cache-control':'no-store','x-pwce-content-sha256':media.sha256});return res.end(media.bytes);}
-          return json(res,405,errorPayload('Method not allowed.','method_not_allowed'));
+        if(incidentRoute){
+          const audit={transport:'studio',authority:studioContext,siteRef:url.searchParams.get('siteRef')};
+          const fail=(code,statusCode)=>Object.assign(new Error(({incident_not_configured:'Incident evidence is not configured.',incident_authentication_required:'Configure local authentication before reviewing evidence.',incident_not_found:'Incident route not found.',incident_media_permission_required:'Incident review permission is required.',invalid_request:'No retry options are supported.',method_not_allowed:'Method not allowed.'})[code]??code),{code,statusCode});
+          return await withIncidentAccessAudit(gatewayBinding.gateway,audit,async admit=>{
+            if(!incidents)throw fail('incident_not_configured',503);
+            // Anonymous development sessions cannot access retained camera evidence.
+            if(!configuredStudioToken&&!await studioAuth.hasAccount())throw fail('incident_authentication_required',403);
+            const siteRef=audit.siteRef;
+            const current=()=>{const fresh=requireCurrentReview(siteRef);audit.authority=fresh;if(['media','retry'].includes(audit.operation)&&!incidentMediaPrincipals.includes(fresh.principalRef))throw fail('incident_media_permission_required',403);return fresh;};
+            requireSite(siteRef);current();
+            if(req.method==='GET'&&url.pathname==='/api/incidents'){
+              audit.operation='list';incidents.list([siteRef]);
+              await admit();current();return json(res,200,{...incidents.status(),incidents:incidents.list([siteRef])});
+            }
+            const match=/^\/api\/incidents\/(pwce%3Aincident%3A[a-f0-9-]+)\/(media|retry)$/i.exec(url.pathname);
+            if(!match)throw fail('incident_not_found',404);
+            const evidenceRef=decodeURIComponent(match[1]);Object.assign(audit,{evidenceRef,operation:match[2]});
+            if(!incidentMediaPrincipals.includes(studioContext.principalRef))throw fail('incident_media_permission_required',403);
+            if(match[2]==='retry'&&req.method==='POST'){
+              requireJsonContentType(req);const body=await readJsonObjectBody(req,1024);if(Object.keys(body).length)throw fail('invalid_request',422);
+              current();await admit();current();return json(res,200,incidents.retry(evidenceRef,[siteRef]));
+            }
+            if(match[2]==='media'&&req.method==='GET'){
+              incidents.get(evidenceRef,[siteRef]);await admit();current();const media=incidents.media(evidenceRef,[siteRef]);
+              res.writeHead(200,{...SECURITY_HEADERS,'content-type':media.mime,'content-length':media.bytes.length,'cache-control':'no-store','x-pwce-content-sha256':media.sha256});return res.end(media.bytes);
+            }
+            throw fail('method_not_allowed',405);
+          });
         }
         if (req.method === "GET" && url.pathname === "/api/health") return json(res, 200, { ...(await getHealth(effectiveStore)), runtime: effectiveService.runtimeStatus() });
         if (req.method === "GET" && url.pathname === "/api/sites") {
