@@ -13,7 +13,7 @@ export function recordingRuntimeView(runtime, policies, siteRef) {
       const zone = matches.length === 1 ? matches[0] : null;
       const current = zone?.policyRevision === policy.revision;
       const status = zone?.reason === 'captureStopUnconfirmed' ? 'unavailable' : !enabled ? 'disabled' : !available ? 'unavailable' : !zone ? 'unbound' : zone.status === 'stopping' ? 'stopping' : zone.status === 'disabled' ? 'disabled' : !policy.recordingAllowed ? 'disabled' : !current ? 'awaitingPolicy' : statuses.has(zone.status) ? zone.status : 'unavailable';
-      return {zoneRef: policy.zoneRef, status, evidenceKind: current && ['stillFrame', 'syntheticStill'].includes(zone?.evidenceKind) ? zone.evidenceKind : null, reason: reasons.has(zone?.reason) ? zone.reason : null};
+      return {zoneRef: policy.zoneRef, status, evidenceKind: current && ['stillFrame', 'syntheticStill', 'continuousClip'].includes(zone?.evidenceKind) ? zone.evidenceKind : null, reason: reasons.has(zone?.reason) ? zone.reason : null};
     });
     return {captureConnected: true, runtime: {enabled, available, zones}};
   } catch {return {captureConnected: true, runtime: {enabled: false, available: false, zones: [], unavailable: true}};}

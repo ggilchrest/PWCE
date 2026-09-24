@@ -34,6 +34,8 @@ test('recorder status is site-scoped, minimized, revision-current and truthful a
   snapshot.zones[0].policyRevision=2; snapshot.zones[0].status='awaitingFrames'; data=await(await f.request()).json(); assert.equal(data.runtime.zones[0].status,'awaitingFrames');
   snapshot.zones.push({siteRef:'site.foreign',zoneRef:'zone.foreign',status:'running',privateDetails:'foreign secret'});
   snapshot.zones[0].status='running'; data=await(await f.request()).json(); assert.equal(data.runtime.zones.length,1);assert.equal(data.runtime.zones[0].status,'running');assert.doesNotMatch(JSON.stringify(data.runtime),/foreign/);
+  snapshot.zones[0].evidenceKind='continuousClip'; data=await(await f.request()).json();assert.equal(data.runtime.zones[0].evidenceKind,'continuousClip');
+  snapshot.zones[0].evidenceKind='untrusted'; data=await(await f.request()).json();assert.equal(data.runtime.zones[0].evidenceKind,null);
   snapshot.zones[0].reason='captureStopUnconfirmed'; snapshot.enabled=false; data=await(await f.request()).json();assert.equal(data.runtime.zones[0].status,'unavailable');assert.equal(data.runtime.zones[0].reason,'captureStopUnconfirmed');
   snapshot.zones[0].reason=null;snapshot.enabled=true; snapshot.policyAvailable=false; data=await(await f.request()).json();assert.equal(data.runtime.zones[0].status,'unavailable');
   snapshot=null; data=await(await f.request()).json();assert.equal(data.runtime.unavailable,true);assert.equal(data.runtime.zones.length,0);
