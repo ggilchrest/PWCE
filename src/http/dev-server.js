@@ -13,6 +13,7 @@ import { MAX_TRANSPORT_BYTES, readJsonObjectBody, requireJsonContentType } from 
 import { BasicAgent } from "../agent/basic-agent.js";
 import { SECURITY_HEADERS } from "./security-headers.js";
 import {recordIncidentAccess,withIncidentAccessAudit} from "../incidents/access-audit.js";
+import {recordingRuntimeView} from '../incidents/recording-runtime-view.js';
 import {RecordingPolicyService} from '../incidents/recording-policy.js';
 
 const root = resolve(fileURLToPath(new URL("../../", import.meta.url)));
@@ -64,12 +65,13 @@ export async function listAuthorizedSites({ store, siteRefs }) {
   return siteRefs.map((siteRef) => ({ siteRef, name: state.sites[siteRef]?.name ?? siteRef, sources: Object.values(state.sources).filter((source) => source.siteRef === siteRef).map((source) => ({ sourceRef: source.sourceRef, status: source.status, lastStatusReason: source.lastStatusReason ?? null })) }));
 }
 
-export async function createStudioHttpServer({ env = process.env, store, service, incidents = null, incidentMediaPrincipals = [] } = {}) {
+export async function createStudioHttpServer({ env = process.env, store, service, incidents = null, incidentMediaPrincipals = [], recordingPolicySource = null, recordingRuntime = null } = {}) {
   const effectiveStore = store ?? new StateStore({ path: env.PWCE_STATE_PATH ?? join(root, ".dev", "pwce", "state.json") });
   const effectiveService = service ?? await createStudioService({ store: effectiveStore, env });
   const sessions = createStudioSessionRegistry();
   const studioAuth = createStudioAuthService({ store: effectiveStore });
-  const recordingPolicies = new RecordingPolicyService({store: effectiveStore});
+  if (recordingPolicySource && recordingPolicySource.store !== effectiveStore) throw new Error('Recording policies must use the current Studio store');
+  const recordingPolicies = recordingPolicySource ?? new RecordingPolicyService({store: effectiveStore});
   const configuredUsername = env.PWCE_STUDIO_USERNAME;
   const configuredPassword = env.PWCE_STUDIO_PASSWORD;
   const configuredRecoveryCodes = env.PWCE_STUDIO_RECOVERY_CODES?.split(",").map((code) => code.trim()).filter(Boolean);
@@ -141,12 +143,16 @@ export async function createStudioHttpServer({ env = process.env, store, service
           if (!configuredStudioToken && !await studioAuth.hasAccount()) throw Object.assign(new Error('Configure local authentication before managing recording policies.'), {statusCode: 403, code: 'recording_policy_authentication_required'});
           const siteRef = url.searchParams.get('siteRef'); requireSite(siteRef);
           const currentAuthority = () => requireCurrentReview(siteRef);
-          if (req.method === 'GET') return json(res, 200, {policies: await recordingPolicies.list({siteRef, currentAuthority}), captureConnected: false, limitation: 'Policy settings only. No capture runner is connected to this Studio.'});
+          if (req.method === 'GET') {
+            const policies = await recordingPolicies.list({siteRef, currentAuthority});
+            const view = recordingRuntimeView(recordingRuntime, policies, siteRef); currentAuthority();
+            return json(res, 200, {policies, ...view});
+          }
           if (req.method !== 'POST') throw Object.assign(new Error('Method not allowed.'), {statusCode: 405});
           requireJsonContentType(req); const body = await readJsonObjectBody(req, 8192);
           if (Object.keys(body).some(key => !['operation', 'input'].includes(key)) || body.input?.siteRef !== siteRef || !['save', 'permission'].includes(body.operation)) throw Object.assign(new Error('Invalid recording policy request.'), {statusCode: 422});
           const policy = body.operation === 'save' ? await recordingPolicies.save({input: body.input, currentAuthority}) : await recordingPolicies.setPermission({input: body.input, currentAuthority});
-          return json(res, 200, {policy, captureConnected: false});
+          return json(res, 200, {policy, captureConnected: !!recordingRuntime});
         }
         if(incidentRoute){
           const audit={transport:'studio',authority:studioContext,siteRef:url.searchParams.get('siteRef')};

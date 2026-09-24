@@ -9,4 +9,4 @@
 
 | Recover the local candidate | manual/recover-local-candidate.html | qa/recover-local-candidate.html | Local backup and isolated recovery commands | `src/incidents/recovery.js`, `src/runtime/state-store.js`, `scripts/incident-backup.mjs`; composition encrypted custody | 2026-09-20 |
 
-| Configure camera recording policies | manual/configure-recording.html | qa/configure-recording.html | `/recording.html`, `/api/recording-policies` | `src/incidents/recording-policy.js`, `src/http/dev-server.js`, `src/studio/recording.*` | 2026-09-24 |
+| Configure camera recording policies | manual/configure-recording.html | qa/configure-recording.html | `/recording.html`, `/api/recording-policies` | `src/incidents/recording-policy.js`, `src/incidents/recording-runtime-view.js`, `src/http/dev-server.js`, `src/studio/recording.*` | 2026-09-24 |
