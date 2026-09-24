@@ -26,3 +26,7 @@ This checklist records the exact current Lifestream integration boundary without
 | Lifestream VoxCPM2 production acceptance | `deferred` | Final native-Linux production hardware, production voice identity, and subjective emotional-fidelity acceptance remain outside the development-host claim |
 
 The checklist does not claim Lifestream persona, memory, Dreaming, cognition, endpoint, handoff, embodiment, runtime composition, or provider acceptance. Those remain Lifestream-owned outcomes.
+
+## Recording policy continuation — 2026-09-24
+
+Status: `inProgress`. [Batch186](DEVELOPMENT-BATCH-186.md) records source `ef518b0344a44f972af9e48aafa17700289f59cb` and373 exact extracted checks. Owner policy settings and separate permissions are verified; no capture runner is connected. Host/lease reconciliation, automatic audience observation and real-source/Human acceptance remain. Installed candidate and prior evidence retain their original revisions.
