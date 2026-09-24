@@ -40,6 +40,10 @@ function validateSettings(input) {
   return {siteRef: input.siteRef, zoneRef: input.zoneRef, label: input.label.trim(), sourceRef: input.sourceRef, cameraResourceRef: input.cameraResourceRef, eventClasses: [...input.eventClasses], quotaBytes: input.quotaBytes, policy};
 }
 
+function runtimeSnapshot(state) {
+  return policies(state).map(record => ({...structuredClone(record), sourceAvailable: Boolean(state.sites[record.siteRef] && state.sources[record.sourceRef]?.siteRef === record.siteRef && ['configured', 'online', 'available'].includes(state.sources[record.sourceRef].status))}));
+}
+
 /** PWCE-owned durable policy intent. This service never opens a device. The
  * composition host separately reconciles an approved revision with OS permission,
  * source health, resource leases and the configured recorder. Permission is not
@@ -49,6 +53,18 @@ export class RecordingPolicyService {
   constructor({store, now = () => new Date().toISOString()} = {}) {
     if (!store) throw fail('recording_policy_store_required');
     this.store = store; this.now = now;
+  }
+  // Trusted local composition seam, never exposed as an Agent Gateway or Studio
+  // activation operation. Source/permission changes synchronously invalidate the
+  // host; ordinary observations and audit appends do not restart cameras.
+  async runtimeSnapshot() { return runtimeSnapshot(await this.store.load()); }
+  subscribeRuntime(listener) {
+    return this.store.subscribe((next, _result, previous) => {
+      try {
+        const current = runtimeSnapshot(next);
+        if (JSON.stringify(current) !== JSON.stringify(runtimeSnapshot(previous))) listener(current);
+      } catch { listener(null); }
+    });
   }
   async list({siteRef, currentAuthority}) {
     authority(currentAuthority, siteRef);

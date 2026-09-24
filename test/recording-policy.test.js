@@ -72,3 +72,15 @@ test('withdrawal remains possible after a registered source disappears', async t
   const withdrawn = await f.permission('recording', false, 2); assert.equal(withdrawn.recordingAllowed, false);
   await assert.rejects(f.permission('recording', true, 3), /source_unavailable/);
 });
+
+test('trusted runtime watch invalidates only relevant durable source or policy changes', async t => {
+  const f = await fixture(t), observed = []; const unsubscribe = f.service.subscribeRuntime(snapshot => observed.push(snapshot)); t.after(unsubscribe);
+  await f.save(); assert.equal(observed.length, 1); assert.equal(observed[0][0].sourceAvailable, false);
+  await f.store.transaction(state => {state.sources['source.camera'].status = 'configured';}); assert.equal(observed.length, 2); assert.equal(observed[1][0].sourceAvailable, true);
+  await f.store.transaction(state => {state.audit.push({type: 'synthetic'});}); assert.equal(observed.length, 2);
+  await f.permission('recording', true, 1); assert.equal(observed.at(-1)[0].recordingAllowed, true);
+  const snapshot = await f.service.runtimeSnapshot(); snapshot[0].recordingAllowed = false;
+  assert.equal((await f.service.runtimeSnapshot())[0].recordingAllowed, true);
+  await f.store.transaction(state => {state.sources['source.camera'].status = 'offline';}); assert.equal(observed.at(-1)[0].sourceAvailable, false);
+  await f.store.transaction(state => {state.incidentRecordingPolicies[0].recordingAllowed = 'corrupt';}); assert.equal(observed.at(-1), null); await assert.rejects(f.service.runtimeSnapshot(), /custody_invalid/);
+});
