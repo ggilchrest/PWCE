@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Recording settings · PWCE Studio</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/recording.css"></head><body>
+<header class="topbar"><div><p class="eyebrow">PWCE Studio</p><h1>Recording settings</h1></div><a class="button secondary" href="/incidents.html">Back to incident evidence</a></header>
+<main class="shell"><section class="card"><h2>Choose a site</h2><p>Configure a camera zone and its separate observation and recording permissions. These settings do not enable a microphone, personal memory, alerts or quiet-hours bypass.</p><p class="notice">No capture runner is connected to this Studio. Saving or allowing a policy does not start a camera. Device permission, a current exclusive lease and an approved host binding are still required.</p><label for="recording-site">Home site</label><select id="recording-site"></select><div class="action-controls"><button id="recording-refresh" class="button primary">Refresh settings</button><button id="recording-hide" class="button secondary">Hide settings</button></div><p id="recording-status" role="status">Sign in to Studio to manage settings.</p></section>
+<section id="recording-content" hidden><section class="card"><h2 id="recording-heading">Add a camera zone</h2><form id="recording-form"><div class="recording-grid">
+<label>Zone reference<input id="recording-zone" required maxlength="128" pattern="[a-zA-Z0-9][a-zA-Z0-9._:\-]*" placeholder="zone.entry"></label>
+<label>Zone name<input id="recording-label" required maxlength="120"></label>
+<label>Registered source<select id="recording-source" required></select></label>
+<label>Camera resource reference<input id="recording-resource" required maxlength="256" placeholder="Opaque reference from device discovery"></label>
+<label>Qualifying event classes<input id="recording-events" required placeholder="door.open, sensor.alarm"></label>
+<label>Retained storage quota (MiB)<input id="recording-quota" type="number" min="1" max="1048576" required value="32"></label>
+<label>Requested pre-event seconds<input id="recording-pre" type="number" min="0" max="120" required value="30"></label>
+<label>Requested post-event seconds<input id="recording-post" type="number" min="1" max="300" required value="60"></label>
+<label>Maximum segment seconds<input id="recording-segment" type="number" min="1" max="900" required value="300"></label>
+<label>Retention days<input id="recording-retention" type="number" min="1" max="30" required value="30"></label></div>
+<p class="muted">Saving settings withdraws both permissions for this zone, including when editing an existing zone. Review and allow each purpose afterward. Actual evidence coverage may be less than requested; the current local frame recorder supports still images, not continuous clips.</p>
+<div class="action-controls"><button type="submit" class="button primary">Save zone settings</button><button id="recording-cancel" type="button" class="button secondary">Cancel edit</button></div></form></section><section id="recording-list" aria-label="Camera zone policies"></section></section></main><script type="module" src="/recording.js"></script></body></html>

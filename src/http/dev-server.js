@@ -13,6 +13,7 @@ import { MAX_TRANSPORT_BYTES, readJsonObjectBody, requireJsonContentType } from 
 import { BasicAgent } from "../agent/basic-agent.js";
 import { SECURITY_HEADERS } from "./security-headers.js";
 import {recordIncidentAccess,withIncidentAccessAudit} from "../incidents/access-audit.js";
+import {RecordingPolicyService} from '../incidents/recording-policy.js';
 
 const root = resolve(fileURLToPath(new URL("../../", import.meta.url)));
 const studioRoot = join(root, "src", "studio");
@@ -68,6 +69,7 @@ export async function createStudioHttpServer({ env = process.env, store, service
   const effectiveService = service ?? await createStudioService({ store: effectiveStore, env });
   const sessions = createStudioSessionRegistry();
   const studioAuth = createStudioAuthService({ store: effectiveStore });
+  const recordingPolicies = new RecordingPolicyService({store: effectiveStore});
   const configuredUsername = env.PWCE_STUDIO_USERNAME;
   const configuredPassword = env.PWCE_STUDIO_PASSWORD;
   const configuredRecoveryCodes = env.PWCE_STUDIO_RECOVERY_CODES?.split(",").map((code) => code.trim()).filter(Boolean);
@@ -135,6 +137,17 @@ export async function createStudioHttpServer({ env = process.env, store, service
           if (!fresh || fresh.principalRef !== studioContext.principalRef || (siteRef && !fresh.siteRefs.includes(siteRef))) throw Object.assign(new Error('Sign in again'), { code: 'authentication_required', statusCode: 401 });
           return fresh;
         };
+        if (url.pathname === '/api/recording-policies') {
+          if (!configuredStudioToken && !await studioAuth.hasAccount()) throw Object.assign(new Error('Configure local authentication before managing recording policies.'), {statusCode: 403, code: 'recording_policy_authentication_required'});
+          const siteRef = url.searchParams.get('siteRef'); requireSite(siteRef);
+          const currentAuthority = () => requireCurrentReview(siteRef);
+          if (req.method === 'GET') return json(res, 200, {policies: await recordingPolicies.list({siteRef, currentAuthority}), captureConnected: false, limitation: 'Policy settings only. No capture runner is connected to this Studio.'});
+          if (req.method !== 'POST') throw Object.assign(new Error('Method not allowed.'), {statusCode: 405});
+          requireJsonContentType(req); const body = await readJsonObjectBody(req, 8192);
+          if (Object.keys(body).some(key => !['operation', 'input'].includes(key)) || body.input?.siteRef !== siteRef || !['save', 'permission'].includes(body.operation)) throw Object.assign(new Error('Invalid recording policy request.'), {statusCode: 422});
+          const policy = body.operation === 'save' ? await recordingPolicies.save({input: body.input, currentAuthority}) : await recordingPolicies.setPermission({input: body.input, currentAuthority});
+          return json(res, 200, {policy, captureConnected: false});
+        }
         if(incidentRoute){
           const audit={transport:'studio',authority:studioContext,siteRef:url.searchParams.get('siteRef')};
           const fail=(code,statusCode)=>Object.assign(new Error(({incident_not_configured:'Incident evidence is not configured.',incident_authentication_required:'Configure local authentication before reviewing evidence.',incident_not_found:'Incident route not found.',incident_media_permission_required:'Incident review permission is required.',invalid_request:'No retry options are supported.',method_not_allowed:'Method not allowed.'})[code]??code),{code,statusCode});

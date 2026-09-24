@@ -8,3 +8,5 @@
 | Read qualified urgent conditions through an Assistant connection | manual/inspect-local-context.html#urgent-conditions | qa/inspect-local-context.html#urgent-conditions | `/gateway/v1/conditions/bundle`, `/gateway/v1/conditions` (optional; no source or delivery enabled by default) | `src/conditions/`, `src/http/urgent-conditions.js`, `contracts/urgent-conditions/`, `scripts/urgent-condition-fixture-server.mjs` | 2026-09-24 |
 
 | Recover the local candidate | manual/recover-local-candidate.html | qa/recover-local-candidate.html | Local backup and isolated recovery commands | `src/incidents/recovery.js`, `src/runtime/state-store.js`, `scripts/incident-backup.mjs`; composition encrypted custody | 2026-09-20 |
+
+| Configure camera recording policies | manual/configure-recording.html | qa/configure-recording.html | `/recording.html`, `/api/recording-policies` | `src/incidents/recording-policy.js`, `src/http/dev-server.js`, `src/studio/recording.*` | 2026-09-24 |

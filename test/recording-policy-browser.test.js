@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {recordingFixture} from './helpers/recording-policy-fixture.js';
+
+test('actual recording settings page covers editing, both permissions, hiding, site change and no capture claim', {skip: !process.env.PLAYWRIGHT_MODULE}, async t => {
+  const {chromium} = await import(process.env.PLAYWRIGHT_MODULE), f = await recordingFixture(t);
+  const browser = await chromium.launch({headless: true, ...(process.env.PLAYWRIGHT_CHANNEL ? {channel: process.env.PLAYWRIGHT_CHANNEL} : {})}); t.after(() => browser.close()); const page = await browser.newPage({viewport: {width: 1440, height: 900}}), errors = [];
+  await page.route('**/*', route => route.request().url().startsWith(f.base + '/') ? route.continue() : route.abort());
+  page.on('pageerror', error => errors.push(error.message));
+  const [name, value] = f.cookie.split('='); await page.context().addCookies([{name, value, url: f.base, sameSite: 'Strict'}]);
+  await page.goto(f.base + '/incidents.html');
+  if (process.env.PWCE_INCIDENT_NAV_SCREENSHOT) await page.screenshot({path: process.env.PWCE_INCIDENT_NAV_SCREENSHOT, fullPage: true});
+  await page.getByRole('link', {name: 'Recording settings', exact: true}).click();
+  await page.getByRole('button', {name: 'Refresh settings', exact: true}).click();
+  await page.getByLabel('Zone reference', {exact: true}).fill('zone.entry'); await page.getByLabel('Zone name', {exact: true}).fill('Synthetic entry camera');
+  await page.getByLabel('Camera resource reference', {exact: true}).fill('mac:avfoundation:synthetic/input'); await page.getByLabel('Qualifying event classes', {exact: true}).fill('door.open');
+  await page.getByRole('button', {name: 'Save zone settings', exact: true}).click(); await page.locator('#recording-list article').waitFor();
+  assert.match(await page.locator('#recording-list').textContent(), /Observation off · Recording off/);
+  for (const permission of ['observation', 'recording']) {await page.getByRole('button', {name: 'Allow ' + permission + ' permission', exact: true}).click(); await page.getByRole('button', {name: 'Withdraw ' + permission + ' permission', exact: true}).waitFor();}
+  await page.getByRole('button', {name: 'Withdraw observation permission', exact: true}).click(); await page.getByRole('button', {name: 'Allow observation permission', exact: true}).waitFor();
+  assert.match(await page.locator('#recording-list').textContent(), /Observation off · Recording allowed/);
+  await page.getByRole('button', {name: 'Withdraw recording permission', exact: true}).click(); await page.getByRole('button', {name: 'Allow recording permission', exact: true}).waitFor();
+  await page.getByRole('button', {name: 'Edit settings', exact: true}).click(); assert.equal(await page.getByLabel('Zone reference', {exact: true}).getAttribute('readonly'), '');
+  await page.getByLabel('Zone name', {exact: true}).fill('Unsaved change'); await page.getByRole('button', {name: 'Cancel edit', exact: true}).click(); assert.equal(await page.getByLabel('Zone name', {exact: true}).inputValue(), '');
+  await page.getByRole('button', {name: 'Edit settings', exact: true}).click(); await page.getByLabel('Zone name', {exact: true}).fill('Revised synthetic zone'); await page.getByRole('button', {name: 'Save zone settings', exact: true}).click(); await page.getByRole('heading', {name: 'Revised synthetic zone', exact: true}).waitFor();
+  assert.match(await page.locator('#recording-list').textContent(), /Observation off · Recording off/);
+  if (process.env.PWCE_RECORDING_SCREENSHOT) await page.screenshot({path: process.env.PWCE_RECORDING_SCREENSHOT, fullPage: true});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await page.setViewportSize({width: 390, height: 844});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  if (process.env.PWCE_RECORDING_MOBILE_SCREENSHOT) await page.screenshot({path: process.env.PWCE_RECORDING_MOBILE_SCREENSHOT, fullPage: true});
+  await page.getByRole('button', {name: 'Hide settings', exact: true}).click(); assert.equal(await page.locator('#recording-content').isVisible(), false);
+  await page.getByRole('button', {name: 'Refresh settings', exact: true}).click(); await page.locator('#recording-list article').waitFor();
+  await page.locator('#recording-site').dispatchEvent('change'); assert.equal(await page.locator('#recording-content').isVisible(), false);
+  await page.getByRole('button', {name: 'Refresh settings', exact: true}).click(); await page.locator('#recording-list article').waitFor();
+  await page.evaluate(() => dispatchEvent(new Event('blur'))); assert.equal(await page.locator('#recording-content').isVisible(), false);
+  let release, reached; const pending = new Promise(r => {release = r;}), requested = new Promise(r => {reached = r;});
+  await page.route('**/api/recording-policies?*', async route => {const response = await route.fetch(); reached(); await pending; await route.fulfill({response});}, {times: 1});
+  await page.getByRole('button', {name: 'Refresh settings', exact: true}).click(); await requested;
+  await page.getByRole('button', {name: 'Hide settings', exact: true}).click();
+  const delivered = page.waitForResponse(response => response.url().includes('/api/recording-policies?')); release(); await (await delivered).finished();
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.equal(await page.locator('#recording-content').isVisible(), false); assert.equal(await page.locator('#recording-list article').count(), 0);
+  await page.getByRole('link', {name: 'Back to incident evidence', exact: true}).click(); assert.match(page.url(), /incidents.html$/);
+  assert.deepEqual(errors, []);
+});
