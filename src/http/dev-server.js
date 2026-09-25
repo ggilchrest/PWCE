@@ -125,7 +125,8 @@ export async function createStudioHttpServer({ env = process.env, store, service
         const incidentRoute = url.pathname === '/api/incidents' || url.pathname.startsWith('/api/incidents/');
         if (!studioContext) {
           if (incidentRoute) await recordIncidentAccess(gatewayBinding.gateway,{transport:'studio'},'denied','authentication_failed');
-          return json(res, configuredStudioToken ? 401 : 503, errorPayload(configuredStudioToken ? "studio_authentication_required" : "studio_token_not_configured", configuredStudioToken ? "authentication_required" : "configuration_unavailable"));
+          const authenticationConfigured = Boolean(configuredStudioToken) || await studioAuth.hasAccount();
+          return json(res, authenticationConfigured ? 401 : 503, errorPayload(authenticationConfigured ? "studio_authentication_required" : "studio_token_not_configured", authenticationConfigured ? "authentication_required" : "configuration_unavailable"));
         }
         if (req.method === "POST" && cookies.pwce_studio_session && !isAllowedStudioOrigin(req.headers.origin, req.headers.host)) {
           if (incidentRoute) await recordIncidentAccess(gatewayBinding.gateway,{transport:'studio',authority:studioContext},'denied','scope_denied');

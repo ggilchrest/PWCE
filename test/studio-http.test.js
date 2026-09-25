@@ -105,3 +105,15 @@ test("Studio session bootstrap requires the configured bearer token", async () =
   assert.equal(result.transport, "bearer_bootstrap");
   assert.deepEqual(sessions.get(result.session.sessionRef).siteRefs, ["home.one"]);
 });
+
+test('password-only Studio asks signed-out clients to authenticate instead of reporting missing configuration', async () => {
+  const {createStudioHttpServer}=await import('../src/http/dev-server.js');
+  const {StateStore,emptyState}=await import('../src/runtime/state-store.js');
+  const {server}=await createStudioHttpServer({store:new StateStore({state:emptyState()}),service:{siteRefs:['home.one'],siteRef:'home.one',entityId:'synthetic.device',stop(){}},env:{PWCE_STUDIO_USERNAME:'synthetic.owner',PWCE_STUDIO_PASSWORD:'synthetic-long-review-password',PWCE_STUDIO_RECOVERY_CODES:'synthetic-recovery-code-123456'}});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+server.address().port;
+  try {
+    for(const path of ['/api/sites','/api/incidents?siteRef=home.one','/api/recording-policies?siteRef=home.one']){
+      const response=await fetch(base+path);assert.equal(response.status,401);assert.deepEqual(await response.json(),{error:'studio_authentication_required',code:'authentication_required'});
+    }
+  }finally{await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});}
+});
