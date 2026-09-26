@@ -1,3 +1,7 @@
+## Current installed recording host — 2026-09-26
+
+PWCE1075834c7636a32f0c1154e739ce25e2d16fffdd is installed in the private development candidate. Composition receipts V01-pwce-successor-promotion-20260925.json and V01-current-pair-joined-recovery-20260925.json record 15 promotion checks, 10 joined browser checks and seven isolated recovery groups. Recording-host, lease and derived-audience software are implemented and locally verified; the older Batch186 statement below is historical. Two legacy pending incidents without a policy authorization fence became failed without inventing authority. Source activation, actual physical coverage and Human acceptance remain pending. Current replay contains generated media and enables no capture.
+
 # PWCE Personal V1 — PV1-T5 local evidence checklist
 
 Status: `in_progress`
