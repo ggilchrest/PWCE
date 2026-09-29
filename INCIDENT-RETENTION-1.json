@@ -1,0 +1,107 @@
+{
+  "schemaVersion": "1.0.0",
+  "status": "verified",
+  "claimClass": "synthetic-incident-retention-failure-boundary-repair",
+  "recordedAt": "2026-09-29T21:43:04.009437Z",
+  "sourceRevision": "ec67fdf7b3a276d81b9cc3450137d68801e0d3da",
+  "priorRevision": "18ea7a00cc1866e22116f7c004d4bab461cceffb",
+  "sourceFiles": [
+    {
+      "path": "src/incidents/incident-service.js",
+      "sha256": "52cc26fada7752e487ea057e1322dea3bdf4a68e53e3ae066be9967a6b6b1c5d"
+    },
+    {
+      "path": "test/incident-policy-lifecycle.test.js",
+      "sha256": "aa984316789eede0e03b32db6d99f44ae344b057be7f747c7bb21ffc18b11275"
+    },
+    {
+      "path": "docs/user-docs/manual/review-incidents.html",
+      "sha256": "2b2ca55ca889857de4edbd17dd6ef2a9d18fb4b6767199053fd2cecc108acfc9"
+    },
+    {
+      "path": "docs/user-docs/qa/review-incidents.html",
+      "sha256": "23ff3c7247ae4e7d9df2ccd753ae6cec728b97eb866bcc1a09ff44dc5491a554"
+    },
+    {
+      "path": "docs/user-docs/feature-map.md",
+      "sha256": "ec3a2bf3067872c992f780f9be76438b82c292ece9e701eb8efcafc8ddb59b78"
+    },
+    {
+      "path": "docs/user-docs/releases/index.html",
+      "sha256": "56939d68c0669e7fa77efb4e5c829ee75fb31f9854f653f2917da13b96a88d5f"
+    },
+    {
+      "path": "docs/user-docs/releases/2026-09-29-incident-retention.html",
+      "sha256": "aaefc15244bf4416bbcf4864334ec801c503646b61f842192ce2e0bae5e1a855"
+    }
+  ],
+  "reproducedFailure": {
+    "pass": 6,
+    "fail": 4,
+    "description": "Expired ready media remained on disk while another recorder was busy or policy refresh failed; late completion persisted media after expiry; pending expiry failed to abort active retention. Regressions inspect disk/metadata without consumer reads masking housekeeping failure."
+  },
+  "behavior": [
+    "Expiry housekeeping runs before policy refresh and busy-recorder gates and after awaited policy/recorder work. Failure still withdraws recording authority.",
+    "Retention is rechecked before media persistence and before ready promotion; crossing expiry during disk persistence purges the new file.",
+    "Expiry cancels pending recording; late bytes are zeroed both when already resolved and when arriving after abort. Malformed non-Buffer results cannot throw from cleanup.",
+    "Existing retention periods, quotas, public contract and authority are unchanged. Unexpired authorized capture still completes; expired evidence cannot revive."
+  ],
+  "checks": {
+    "focusedIncidentAccessRecovery": {
+      "tests": 35,
+      "pass": 35,
+      "fail": 0,
+      "skipped": 0,
+      "duration_ms": 1880.61375,
+      "command": "node --test test/incident-policy-lifecycle.test.js test/incident-evidence.test.js test/incident-recovery.test.js test/incident-access-audit.test.js"
+    },
+    "fullSuite": {
+      "command": "npm test",
+      "tests": 389,
+      "pass": 387,
+      "fail": 0,
+      "skipped": 2,
+      "duration_ms": 2308.90125,
+      "limitation": "Two optional recording-settings browser tests skipped. Separate composition incident browser tests recorded by composition owner."
+    },
+    "contracts": {
+      "command": "npm run validate",
+      "fixtures": 13,
+      "manifestChecks": 3,
+      "failures": 0
+    },
+    "documentation": {
+      "localLinks": 71,
+      "pages": 4,
+      "sharedStylesheet": true,
+      "releaseIndexed": true,
+      "screenshots": "No UI layout/label/control changes; existing screenshots retained.",
+      "method": "Inline HTMLParser resolves each local href/src path relative to its page, including shared CSS/images; confirms no inline styles, named targets on manual/QA/new release, QA link and release index order. Counts references, not distinct destinations.",
+      "limitations": "No fragment-ID, external-URL or new documentation visual-render check; application rendering has separate composition evidence."
+    },
+    "diffCheck": "pass"
+  },
+  "exclusions": [
+    "Synthetic recorder, clocks, policy source and disposable custody; no live camera, microphone, provider, external message, deployment, push or publication.",
+    "Actual filesystem writes/purges are exercised. Expiry requires a running service and writable storage; no assurance for suspended processes or unavailable custody.",
+    "This is component verification, not full PWCE, physical incident coverage, away notification or Human acceptance."
+  ],
+  "evidenceLogs": [
+    {
+      "name": "pwce-incident-retention-red.log",
+      "sha256": "dae0e836b385319f0fdd1adc232842686de572a8050216cd3eb2f01bfe9b72f6"
+    },
+    {
+      "name": "pwce-incident-retention-focused-final.log",
+      "sha256": "dbbfe3b5c39b7c4d9dea17093b14cfebad8fa74cef186b2357c489e0689f08fa"
+    },
+    {
+      "name": "pwce-incident-retention-full.log",
+      "sha256": "36191d59a1e4f845d2d2ace3722af813696ce3b63a595481144ff68a626ca5a7"
+    },
+    {
+      "name": "pwce-incident-retention-validate.log",
+      "sha256": "e31118fd431327a2355113d49120584018feac09e64cf4bcd476ecd7e5ec0cbb"
+    }
+  ]
+}
