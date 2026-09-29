@@ -112,17 +112,32 @@ export class IncidentService{
   if(keep.size!==this.#state.incidents.length){this.#state.incidents=this.#state.incidents.filter(i=>keep.has(i.evidenceRef));for(const [id,e]of Object.entries(this.#state.events))if(!keep.has(e.evidenceRef))delete this.#state.events[id];changed=true;}
   if(changed)this.#save();this.#purge();
  }
- async tick(){if(this.#closed||this.#fault)return;if(this.#policySource){try{await this.#refreshPolicies();}catch{return;}}if(this.#closed||this.#fault||this.#busy.size)return;this.expire();const i=this.#state.incidents.find(i=>i.state==='pending'&&Date.parse(i.windowEnd)<=this.#now());if(!i)return;if(i.attempts>=3){i.state='failed';i.limitations=['Recorder retry limit reached.'];this.#save();return;}i.attempts++;const zone=this.#zones.get(zoneKey(i));if(!zone||zone.policyFence!==i.policyFence||zone.siteRef!==i.siteRef||!zone.eventClasses.includes(i.eventClass)||!this.#recorder){i.state='failed';i.limitations=['No authorized recorder is configured.'];this.#save();return;}
-  const controller=new AbortController();this.#busy.set(i.evidenceRef,controller);let timeout;try{this.#save();
+ async tick(){
+  if(this.#closed||this.#fault)return;
+  // Retention does not depend on a responsive policy source or recorder.
+  this.expire();
+  if(this.#policySource){
+   try{await this.#refreshPolicies();}
+   catch{if(!this.#closed&&!this.#fault)this.expire();return;}
+   if(this.#closed||this.#fault)return;
+   this.expire();
+  }
+  if(this.#busy.size)return;
+  const i=this.#state.incidents.find(i=>i.state==='pending'&&Date.parse(i.windowEnd)<=this.#now());if(!i)return;if(i.attempts>=3){i.state='failed';i.limitations=['Recorder retry limit reached.'];this.#save();return;}i.attempts++;const zone=this.#zones.get(zoneKey(i));if(!zone||zone.policyFence!==i.policyFence||zone.siteRef!==i.siteRef||!zone.eventClasses.includes(i.eventClass)||!this.#recorder){i.state='failed';i.limitations=['No authorized recorder is configured.'];this.#save();return;}
+  const controller=new AbortController();this.#busy.set(i.evidenceRef,controller);let timeout,result;try{this.#save();
    const expired=new Promise((_,reject)=>{controller.signal.addEventListener('abort',()=>reject(fail('recorder_cancelled')),{once:true});timeout=setTimeout(()=>{controller.abort();reject(fail('recorder_deadline'));},30000);});
    const retaining=Promise.resolve(this.#recorder.retain({idempotencyKey:i.evidenceRef,siteRef:i.siteRef,zoneRef:i.zoneRef,from:i.windowStart,to:i.windowEnd,maximumBytes:Math.min(maxMedia,this.#quota,zone.quotaBytes??this.#quota),signal:controller.signal}));
-   void retaining.then(result=>{if(controller.signal.aborted)result?.bytes?.fill(0);},()=>{});
-   const result=await Promise.race([retaining,expired]);
-   if(controller.signal.aborted||this.#closed||i.state!=='pending')throw fail('recorder_cancelled');const {bytes,mime,actualStart,actualEnd}=result??{},start=Date.parse(actualStart),end=Date.parse(actualEnd);if(!Buffer.isBuffer(bytes)||bytes.length<1||bytes.length>Math.min(maxMedia,this.#quota,zone.quotaBytes??this.#quota)||!mimes.has(mime)||!Number.isFinite(start)||!Number.isFinite(end)||start>end||start<Date.parse(i.windowStart)-1000||end>Date.parse(i.windowEnd)+1000)throw fail('recorder_evidence_invalid');
+   void retaining.then(result=>{if(controller.signal.aborted&&Buffer.isBuffer(result?.bytes))result.bytes.fill(0);},()=>{});
+   result=await Promise.race([retaining,expired]);
+   if(!this.#closed&&!this.#fault)this.expire();
+   if(controller.signal.aborted||this.#closed||this.#fault||i.state!=='pending')throw fail('recorder_cancelled');const {bytes,mime,actualStart,actualEnd}=result??{},start=Date.parse(actualStart),end=Date.parse(actualEnd);if(!Buffer.isBuffer(bytes)||bytes.length<1||bytes.length>Math.min(maxMedia,this.#quota,zone.quotaBytes??this.#quota)||!mimes.has(mime)||!Number.isFinite(start)||!Number.isFinite(end)||start>end||start<Date.parse(i.windowStart)-1000||end>Date.parse(i.windowEnd)+1000)throw fail('recorder_evidence_invalid');
    this.#enforceQuota(zoneKey(i),bytes.length);
-   atomic(this.#file(i.evidenceRef),bytes);i.media={sha256:hash(bytes),bytes:bytes.length,mime,actualStart,actualEnd};i.state='ready';i.limitations=[];if(start>Date.parse(i.windowStart)+1000)i.limitations.push('Recorder did not supply the full requested pre-roll.');if(end<Date.parse(i.windowEnd)-1000)i.limitations.push('Recorder did not supply the full requested post-trigger window.');this.#save();
+   if(Date.parse(i.expiresAt)<=this.#now()){this.expire();throw fail('recorder_cancelled');}
+   atomic(this.#file(i.evidenceRef),bytes);
+   if(Date.parse(i.expiresAt)<=this.#now()){this.expire();throw fail('recorder_cancelled');}
+   i.media={sha256:hash(bytes),bytes:bytes.length,mime,actualStart,actualEnd};i.state='ready';i.limitations=[];if(start>Date.parse(i.windowStart)+1000)i.limitations.push('Recorder did not supply the full requested pre-roll.');if(end<Date.parse(i.windowEnd)-1000)i.limitations.push('Recorder did not supply the full requested post-trigger window.');this.#save();
   }catch{if(!this.#closed&&!this.#fault&&i.state==='pending'){i.state='failed';i.limitations=['Recorder retention failed. Evidence is unavailable; no success is inferred.'];this.#save();}}
-  finally{clearTimeout(timeout);this.#busy.delete(i.evidenceRef);}
+  finally{clearTimeout(timeout);this.#busy.delete(i.evidenceRef);if(controller.signal.aborted&&Buffer.isBuffer(result?.bytes))result.bytes.fill(0);}
  }
  retry(id,siteRefs){const snapshot=this.get(id,siteRefs),i=this.#state.incidents.find(i=>i.evidenceRef===snapshot.evidenceRef);if(i.state!=='failed'||i.attempts>=3||this.#zones.get(zoneKey(i))?.policyFence!==i.policyFence)throw fail('incident_retry_unavailable');i.state='pending';i.limitations=[];this.#save();return this.#projection(i);}
  close(){if(this.#closed)return;this.#closed=true;clearInterval(this.#timer);this.#unsubscribePolicy?.();for(const c of this.#busy.values())c.abort();const lock=join(this.#directory,'writer.lock');if(existsSync(lock))unlinkSync(lock);}

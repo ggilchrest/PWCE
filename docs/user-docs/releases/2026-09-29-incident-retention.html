@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Remove expired recordings during outages</title><link rel="stylesheet" href="../assets/docs.css"><base target="pwceAcceptanceTarget"></head>
+<body><header class="doc-header"><a href="index.html">PWCE release notes</a><span class="doc-meta">2026-09-29 · Incident retention repair</span></header>
+<main><h1>Remove expired recordings during outages</h1>
+<h2>What changed</h2><p>While the service is running and storage is writable, expired recordings are removed even if another recording is waiting to finish or recording settings are unavailable. A recording that finishes after its expiry cannot restore expired media.</p>
+<h2>Why it matters</h2><p>A recorder or settings outage must not extend how long your recordings are kept.</p>
+<h2>What to test</h2><ul><li><a href="../qa/review-incidents.html">Incident review QA</a> — focus on isolated expiry checks during recorder and settings outages, and a recording that finishes after expiry.</li></ul>
+<h2>Where to read more</h2><p><a href="../manual/review-incidents.html">Review incident evidence</a> explains unavailable and expired recordings.</p>
+<h2>Screenshots updated</h2><p>None. The screen layout, labels and controls are unchanged; existing screenshots remain current.</p>
+<h2>Known limits</h2><p>This repair does not change recording permissions, retention periods or storage quotas. Checks use disposable simulated recordings. Live capture, physical coverage and Human acceptance remain separate. See the <a href="../qa/review-incidents.html">QA exclusions</a>.</p>
+</main><footer class="doc-footer">PWCE · Updated 2026-09-29</footer></body></html>
