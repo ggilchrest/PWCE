@@ -8,6 +8,21 @@ Status: `in_progress`
 
 This checklist records the exact current Lifestream integration boundary without claiming Lifestream product, voice-provider, or production acceptance. Core PWCE bundle pinning and a Lifestream consumer handshake are verified at the revisions below; full integrated acceptance remains open.
 
+## Current reconciliation — 2026-09-18
+
+Inspected producer `86a899b` and Lifestream `448c6e9`. T0–T4 retain their recorded `passed` tier claims. T5 is still in progress, but the implementation is no longer limited to bundle pinning and a handshake. No live Home Assistant action, service change or fresh acceptance test was performed by this documentation update.
+
+| Implemented boundary | Current evidence | Remaining qualification |
+|---|---|---|
+| Producer context, authority, capability snapshots, dispatch and reconciliation | Batches 163–183; [Batch 183](DEVELOPMENT-BATCH-183.md) records 324/324 producer checks, exact scoped permission-generation binding and post-await authority checks | Broader real-source/physical acceptance remains separate from disposable synthetic transport evidence. |
+| Lifestream ordinary text/audio world-context preparation and invalidation | [World runtime receipt](../lifestream/implementation/evidence/LS-S028-WORLD-RUNTIME-1.json), later public checkpoint and host regressions | Real-source, live-session outage/recovery and full canonical integration acceptance are not inferred. |
+| Lifestream authority/admission, action journal, approval custody, idempotency and status recovery | [Authority admission](../lifestream/implementation/evidence/LS-S028-AUTHORITY-ADMISSION-1.json), [approval custody](../lifestream/implementation/evidence/LS-S028-APPROVAL-CUSTODY-1.json), [tool idempotency](../lifestream/implementation/evidence/LS-S028-TOOL-IDEMPOTENCY-1.json), [tool status](../lifestream/implementation/evidence/LS-S028-TOOL-STATUS-1.json) and [host recheck](../lifestream/implementation/evidence/LS-S028-HOST-ACTION-RECHECK-20260916.json) | Component evidence does not complete the joint T5 action/authority journey or authorize a real-world effect. Preserve the exact exclusions in each receipt. |
+| Local Human administration in Lifestream | S069 technical-core receipt and current qualifications | This is implemented; do not confuse local Human grants with PWCE-owned foreign authority or claim protected real-world acceptance. |
+
+Earlier table entries below are batch-scoped observations. Their then-open consumer/cache/runtime follow-ons have later component evidence; they are not instructions to rebuild those components. Full core mapping acceptance against the real environment remains open. Optional inference, speech, renderer-host and plugin-operations profiles remain `not_selected`, not missing mandatory T5 features.
+
+## Historical batch checklist and continuing acceptance limits
+
 | Check | Result | Evidence |
 |---|---|---|
 | Fresh Home Assistant light-state checks before admission and dispatch | `componentPass` | `DEVELOPMENT-BATCH-171.md`; 241 producer tests including 19 new cases, actual password-authenticated Studio approval and Gateway HTTP with simulated Home Assistant transport. Target checks are persisted before the command. Complete canonical Lifestream action integration and physical-device acceptance remain open. |
@@ -24,7 +39,7 @@ This checklist records the exact current Lifestream integration boundary without
 | Request operation, authority and bearer bindings resist supplied-data replacement | `pass` | `DEVELOPMENT-BATCH-162.md`; 139 PWCE tests, five real disposable HTTP negatives/positive, and sixteen Lifestream contract/client/mapping cases. Full runtime mapping remains open. |
 | Producer context preserves uncertainty, historical boundaries and evidence identity | `pass` | `DEVELOPMENT-BATCH-163.md`; six failures reproduced before repair, 147 producer tests including eight new regressions, actual scoped HTTP evidence checks and sixteen existing Lifestream consumer cases. Consumer runtime mapping remains open. |
 | Qualified Lifestream read mapping runs against a separate synthetic producer | `pass` | `DEVELOPMENT-BATCH-164.md`; thirteen actual HTTP context checks, 438 Lifestream source tests and 147 PWCE tests. This is a component result; runtime composition and full core acceptance remain open. |
-| Full core mapping acceptance against the real gateway | `deferred` | Lifestream evidence explicitly does not claim live PWCE adapter acceptance |
+| Full core mapping acceptance against the real gateway | `in_progress` | Substantial producer/consumer implementation is present; current component evidence still excludes complete real-environment Lifestream/PWCE acceptance. |
 | Selected optional gateway profiles | `not_selected` | No optional inference, speech, renderer-host, or plugin-operations profile is selected by the current PWCE tier |
 | Lifestream VoxCPM2 development-host evidence | `pass` | Lifestream `implementation/evidence/LS-S029.json` at revision `46fea7c`; deterministic lifecycle, expressive delivery, restart, 384 real synthesis requests, and 19 cancellation probes passed |
 | Lifestream VoxCPM2 production acceptance | `deferred` | Final native-Linux production hardware, production voice identity, and subjective emotional-fidelity acceptance remain outside the development-host claim |
