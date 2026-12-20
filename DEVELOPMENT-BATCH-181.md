@@ -17,7 +17,7 @@ The existing connection authentication and authority checks still run before del
 
 The initial seven-test reproducer failed before the routing fix. After the fix, one assertion still expected a context-revision error after replacing the bearer credential; the correct result is `authentication_failed`. That assertion was corrected, and a real HTTP SSE case was added. All initial and final logs are retained; no failed evidence was rewritten.
 
-Producer baseline `cffeb4c57040cf2dec0433ef9a8cbaf9cc0c782e`; the enclosing commit contains the implementation. Joined Lifestream revision `f364079046fda504c78b42f976b96577296254cb`. Raw logs are retained outside Git at `/Users/gg/Development/Agentic/Tifa/lifestream/.lifestream/benchmarks/pwce-capability-events/2026-09-15`.
+Producer baseline `cffeb4c57040cf2dec0433ef9a8cbaf9cc0c782e`; the enclosing commit contains the implementation. Joined Lifestream revision `f364079046fda504c78b42f976b96577296254cb`. Raw logs remain in operator-controlled storage outside Git.
 
 No saved service, compatibility lock, live configuration, physical device, model selection, personal data, training or Human acceptance changed. The PWCE private repository remains untouched. Next: map these authenticated scoped events into Lifestream's canonical authority/capability streams and enforce bounded multi-site resume, cancellation and cache invalidation at the host boundary.
 
