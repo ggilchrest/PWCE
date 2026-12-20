@@ -93,12 +93,20 @@ function reservedStudioDestination(path, backend) {
       }
     }
 
-    // An existing hard link can name a reserved file from a custom directory.
-    // Use the canonical destination so a legacy alias cannot skip its fence.
+    // A hard link can name a reserved file from a custom directory.
     if (leaf?.isFile() && leaf.nlink > 1n) {
       for (const entry of reservedStoragePaths.values()) {
         const file = statSync(entry.path, { throwIfNoEntry: false, bigint: true });
-        if (file?.isFile() && sameStorageIdentity(leaf, file)) return entry;
+        if (!file?.isFile() || !sameStorageIdentity(leaf, file)) continue;
+        if (backend === 'json' && entry.backend === 'json') {
+          // An atomic JSON save replaces one directory entry and leaves the
+          // other hard link stale. A reopen through the alias would lose updates.
+          throw Object.assign(
+            new Error('Studio cannot open a hard link to legacy JSON. Select the original state.json path or a verified independent copy.'),
+            { code: 'storage_json_hardlink_alias' }
+          );
+        }
+        return entry;
       }
     }
     return undefined;

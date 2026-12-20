@@ -477,8 +477,83 @@ test('Studio recognizes an existing file alias of the reserved JSON source befor
   await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'sqlite', PWCE_STATE_PATH: alias } }), reservedMismatch);
   assert.deepEqual(await storedBytes(folder), before);
   await writeFile(legacy + '.sqlite-migrated.json', '{}');
-  await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: alias } }), /state_json_already_migrated/);
+  await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: legacy } }), /state_json_already_migrated/);
+  await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: alias } }), { code: 'storage_json_hardlink_alias' });
   assert.deepEqual(await readFile(alias), before[0][1]);
+});
+
+test('Studio refuses a custom hard link to legacy JSON before changing either file', async t => {
+  const { root, folder, start, legacy } = await studioStartupFixture(t);
+  const state = emptyState();
+  state.sites['site.synthetic.retained'] = { siteRef: 'site.synthetic.retained' };
+  await writeFile(legacy, JSON.stringify(state));
+  const custom = join(root, 'custom');
+  const alias = join(custom, 'world.json');
+  await mkdir(custom);
+  await link(legacy, alias);
+  const [legacyBefore, customBefore] = await Promise.all([storedBytes(folder), storedBytes(custom)]);
+  const env = { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: alias };
+  await assert.rejects(async () => {
+    const studio = await start({ env });
+    try {
+      await studio.store.transaction(value => {
+        value.sites['site.synthetic.after-start'] = { siteRef: 'site.synthetic.after-start' };
+      });
+    } finally {
+      await closeUnboundStudio(studio);
+      await studio.store.transaction(() => {}, { returnState: false });
+    }
+  }, { code: 'storage_json_hardlink_alias', message: /Select the original state\.json path or a verified independent copy/ });
+  assert.deepEqual(await storedBytes(folder), legacyBefore);
+  assert.deepEqual(await storedBytes(custom), customBefore);
+  assert.equal((await lstat(legacy)).nlink, 2);
+  assert.equal((await lstat(alias)).nlink, 2);
+});
+
+async function assertJSONCommitSurvivesRestart(start, path, destination) {
+  const state = emptyState();
+  const retained = { siteRef: 'site.synthetic.retained' };
+  const committed = { siteRef: 'site.synthetic.after-start' };
+  state.sites[retained.siteRef] = retained;
+  await writeFile(destination, JSON.stringify(state));
+  const env = { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: path };
+  const first = await start({ env });
+  try {
+    await first.store.transaction(value => { value.sites[committed.siteRef] = committed; });
+  } finally {
+    await closeUnboundStudio(first);
+    await first.store.transaction(() => {}, { returnState: false });
+  }
+  assert.deepEqual(JSON.parse(await readFile(destination, 'utf8')).sites[committed.siteRef], committed);
+  const reopened = await start({ env });
+  try {
+    const { sites } = await reopened.store.load();
+    assert.deepEqual(sites[retained.siteRef], retained);
+    assert.deepEqual(sites[committed.siteRef], committed);
+  } finally {
+    await closeUnboundStudio(reopened);
+    await reopened.store.transaction(() => {}, { returnState: false });
+  }
+}
+
+test('Studio keeps JSON commits across restart for a standalone custom file and a directory junction', async t => {
+  const { root, folder, start, legacy } = await studioStartupFixture(t);
+  const custom = join(root, 'selected.json');
+  await assertJSONCommitSurvivesRestart(start, custom, custom);
+  assert.deepEqual(await readdir(folder), []);
+  const junction = join(root, 'storage-alias');
+  await symlink(folder, junction, 'junction');
+  await assertJSONCommitSurvivesRestart(start, join(junction, 'state.json'), legacy);
+  assert.equal((await lstat(junction)).isSymbolicLink(), true);
+  assert.deepEqual(await readdir(folder), ['state.json']);
+});
+
+test('Studio keeps JSON commits across restart through a symbolic link to legacy state', { skip: process.platform === 'win32' }, async t => {
+  const { root, start, legacy } = await studioStartupFixture(t);
+  const alias = join(root, 'selected.json');
+  await symlink(legacy, alias, 'file');
+  await assertJSONCommitSurvivesRestart(start, alias, legacy);
+  assert.equal((await lstat(alias)).isSymbolicLink(), true);
 });
 
 test('Studio refuses an unverifiable reserved-name parent without affecting distinct custom paths', async t => {
