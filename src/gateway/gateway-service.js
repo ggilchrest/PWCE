@@ -1,3 +1,4 @@
+import { readState, writeState } from '../runtime/storage-operations.js';
 import {validateApprovalRecoveryRequest} from './approval-recovery-validation.js';
 import {admissionEvidence} from '../actions/admission-evidence.js';
 import {validateAdmissionRecoveryRequest} from './admission-recovery-validation.js';
@@ -44,6 +45,7 @@ function equalDigest(left, right) {
 }
 
 function materialSourceRevision(state) {
+  if (state.materialSourceRevision) return state.materialSourceRevision;
   return createHash("sha256").update(JSON.stringify({ sites: state.sites, sources: state.sources, entities: state.entities, observations: state.observations, projections: state.projections })).digest("hex");
 }
 
@@ -86,6 +88,7 @@ export class GatewayService {
   #unsubscribe = null;
   #eventReady;
   #eventPersistenceQueue = Promise.resolve();
+  #eventFailure = null;
   #worldRef;
   #capabilitySnapshots = new Map();
   #snapshotRetention;
@@ -102,7 +105,18 @@ export class GatewayService {
     this.#snapshotRetention = snapshotRetention;
     this.#clock = clock;
     this.#eventReady = this.#restoreEvents();
-    this.#unsubscribe = store.subscribe?.((state, result, previousState) => this.#observeState(state, result, previousState)) ?? null;
+    this.#unsubscribe = store.subscribeCommits
+      ? store.subscribeCommits(commit => {
+        if (this.#worldRef !== undefined && this.#worldRef !== commit.worldRef) for (const reference of this.#capabilitySnapshots.keys()) this.#invalidatedSnapshots.add(reference);
+        this.#worldRef = commit.worldRef;
+        for (const listener of this.#eventListeners) listener.check();
+        for (const event of commit.events) this.#acceptEvent(event);
+      }, { clock })
+      : store.subscribe?.((state, result, previousState) => {
+        const prior = this.#eventPersistenceQueue;
+        this.#observeState(state, result, previousState);
+        return prior === this.#eventPersistenceQueue ? undefined : this.#eventPersistenceQueue;
+      }) ?? null;
   }
 
   registerPrincipal({ principalRef, token, siteRefs = [] }) {
@@ -171,8 +185,10 @@ export class GatewayService {
     input = structuredClone(input);
     participantRefs = structuredClone(participantRefs);
     await this.#eventReady;
+    await this.#eventPersistenceQueue;
+    if (this.#eventFailure) throw fail('event_persistence_unavailable', 'durable invalidation persistence failed');
     if (profileId !== PROFILE_ID || profileVersion !== PROFILE_VERSION) throw fail("incompatible_gateway_profile", "incompatible gateway profile");
-    const state = await this.#store.load();
+    const state = await readState(this.#store, ['worldRef']);
     const requestContext = { requestId: requestIdentity(requestId, "requestId"), correlationId: requestIdentity(correlationId, "correlationId"), worldRef: worldRef ?? state.worldRef, executionEnvironmentRef };
     if (typeof requestContext.worldRef !== "string" || requestContext.worldRef.length < 1 || requestContext.worldRef.length > 128) throw fail("invalid_request", "worldRef must be a bounded string");
     if (requestContext.worldRef !== state.worldRef) throw fail("scope_denied", "world is outside the gateway boundary");
@@ -194,6 +210,11 @@ export class GatewayService {
       if (deadline !== undefined && new Date(deadline) <= this.#clock()) throw fail("deadline_exceeded", "gateway request deadline has expired");
     };
     const metadata = { profileId: PROFILE_ID, profileVersion: PROFILE_VERSION, ...requestContext };
+    const disclose = async value => {
+      await this.#eventPersistenceQueue;
+      if (this.#eventFailure) throw fail('event_persistence_unavailable', 'durable invalidation persistence failed');
+      assertCurrent(); return value;
+    };
     await this.#audit("gateway.request", { principalRef: context.principalRef, operation, siteRef: input.siteRef ?? null, ...requestContext });
     assertCurrent();
     if(operation==='authority.recoverApproval'){
@@ -209,23 +230,23 @@ export class GatewayService {
       assertCurrent();
       return {...metadata,recoveryProfileId:'pwce-admission-recovery.v1',recoveryProfileVersion:'1.0.0',...result};
     }
-    if (operation === "health.get") return { ...metadata, ...(await getHealth(this.#store, { now: this.#clock })) };
-    if (operation === "context.getPreparedInputs") return this.#boundedPreparedResponse(input, { ...metadata, ...(await this.#preparedInputs(context, input)) });
-    if (operation === "context.query") return this.#boundedQueryResponse(input, { ...metadata, ...(await this.#query(context, input)) });
-    if (operation === "evidence.get") return { ...metadata, ...(await this.#evidence(context, input)) };
+    if (operation === "health.get") return disclose({ ...metadata, ...(await getHealth(this.#store, { now: this.#clock })) });
+    if (operation === "context.getPreparedInputs") return disclose(this.#boundedPreparedResponse(input, { ...metadata, ...(await this.#preparedInputs(context, input)) }));
+    if (operation === "context.query") return disclose(this.#boundedQueryResponse(input, { ...metadata, ...(await this.#query(context, input)) }));
+    if (operation === "evidence.get") return disclose({ ...metadata, ...(await this.#evidence(context, input)) });
     if (operation === "authority.getGrants") {
       const result = await this.#grants(context);
       assertCurrent();
       return { ...metadata, ...result };
     }
-    if (operation === "authority.evaluate") return { ...metadata, ...(await this.#evaluate(context, { ...input, ...requestContext })) };
-    if (operation === "events.subscribe") return { ...metadata, ...(await this.#subscribeEvents(context, input)) };
-    if (operation === "trace.publish") return { ...metadata, ...(await this.#publishTrace(context, { ...input, ...requestContext })) };
+    if (operation === "authority.evaluate") return disclose({ ...metadata, ...(await this.#evaluate(context, { ...input, ...requestContext })) });
+    if (operation === "events.subscribe") return disclose({ ...metadata, ...(await this.#subscribeEvents(context, input)) });
+    if (operation === "trace.publish") return disclose({ ...metadata, ...(await this.#publishTrace(context, { ...input, ...requestContext })) });
     if (operation === "authority.authorizeDispatch") {
       if (!trustedDispatch) throw fail("trusted_dispatch_only", "authority.authorizeDispatch is restricted to the trusted dispatch path");
       return { ...metadata, ...(await this.#invokeCapability(context, { ...input, ...requestContext, deadline }, assertCurrent, 'admit')) };
     }
-    if (operation === "capabilities.getSnapshot") return { ...metadata, ...this.#capabilitySnapshot(context, requestContext, input.snapshotRef).value };
+    if (operation === "capabilities.getSnapshot") return disclose({ ...metadata, ...this.#capabilitySnapshot(context, requestContext, input.snapshotRef).value });
     if (operation === "capabilities.invoke") return { ...metadata, ...(await this.#invokeCapability(context, { ...input, ...requestContext, deadline }, assertCurrent, trustedDispatch ? 'dispatch' : 'combined')) };
     if (operation === "capabilities.getInvocation") return { ...metadata, ...(await this.#getInvocation(context, { ...input, ...requestContext, deadline }, assertCurrent)) };
     throw fail("unsupported_operation", `unsupported gateway operation: ${operation}`);
@@ -256,14 +277,14 @@ export class GatewayService {
       return this.#decorateSlice(context, input, await queryAsOf(this.#store, input));
     }
     if (mode === "search") {
-      const state = await this.#store.load();
       const text = String(input.text ?? "");
       if (text.length > 256) throw fail("invalid_request", "context.query search text exceeds 256 characters");
       const limit = input.limit ?? 50;
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw fail("invalid_request", "context.query search limit outside allowed range");
       const needle = text.toLowerCase();
       const allowed = new Set(siteRefs);
-      const matches = Object.values(state.entities).filter((entity) => allowed.has(entity.siteRef) && (entity.entityRef.toLowerCase().includes(needle) || String(entity.displayName ?? "").toLowerCase().includes(needle))).slice(0, limit).map((entity) => ({ entityRef: entity.entityRef, siteRef: entity.siteRef, displayName: entity.displayName }));
+      const state = this.#store.searchState ? await this.#store.searchState(siteRefs, needle, limit) : await readState(this.#store, ['worldRef','entities'], {}, true);
+      const matches = state.matches ?? Object.values(state.entities).filter((entity) => allowed.has(entity.siteRef) && (entity.entityRef.toLowerCase().includes(needle) || String(entity.displayName ?? "").toLowerCase().includes(needle))).slice(0, limit).map((entity) => ({ entityRef: entity.entityRef, siteRef: entity.siteRef, displayName: entity.displayName }));
       return this.#decorateSlice(context, input, { status: matches.length ? "known" : "unknown", sourceRevision: materialSourceRevision(state), query: text, matches, limitations: matches.length === limit ? ["Search results are bounded by the requested limit."] : [] });
     }
     throw fail("unsupported_operation", `unsupported context query mode: ${mode}`);
@@ -301,7 +322,7 @@ export class GatewayService {
   }
 
   async #aggregateCurrent(context, { siteRefs, externalEntityId, property }) {
-    const state = await this.#store.load();
+    const state = await readState(this.#store, ['worldRef'], { projections: siteRefs.map(siteRef => `${siteRef}::${externalEntityId}::${property}`) }, true);
     const items = siteRefs.map((requestedSiteRef) => {
       const projection = state.projections[`${requestedSiteRef}::${externalEntityId}::${property}`];
       if (!projection) return { status: "unknown", knowledgeState: "unknown", siteRef: requestedSiteRef, entityRef: `${requestedSiteRef}::${externalEntityId}`, property, evidenceRefs: [], limitations: ["No accepted observation supports this site query."] };
@@ -314,8 +335,8 @@ export class GatewayService {
 
   async #current(context, input) {
     if (!context.siteRefs.includes(input.siteRef)) throw fail("scope_denied", "site is outside authority context");
-    const state = await this.#store.load();
     const key = `${input.siteRef}::${input.externalEntityId}::${input.property}`;
+    const state = await readState(this.#store, ['worldRef'], { projections: [key] }, true);
     const projection = state.projections[key];
     const base = { sliceRef: randomUUID(), worldRef: state.worldRef, sourceRevision: materialSourceRevision(state), evaluatedAt: this.#clock().toISOString(), siteRef: input.siteRef, invalidationCursor: String(this.#eventSequence), limitations: [] };
     if (!projection) return { ...base, status: "unknown", knowledgeState: "unknown", basis: null, reason: "no_accepted_observation", entityRef: `${input.siteRef}::${input.externalEntityId}`, property: input.property };
@@ -323,13 +344,13 @@ export class GatewayService {
   }
 
   async #decorateSlice(context, input, result) {
-    const state = await this.#store.load();
+    const state = await readState(this.#store, ['worldRef']);
     const status = result.status;
     return {
       ...result,
       sliceRef: randomUUID(),
       worldRef: state.worldRef,
-      sourceRevision: result.sourceRevision ?? materialSourceRevision(state),
+      sourceRevision: result.sourceRevision ?? materialSourceRevision(await readState(this.#store, [], {}, true)),
       evaluatedAt: this.#clock().toISOString(),
       siteRef: input.siteRef,
       ...(input.externalEntityId ? { entityRef: `${input.siteRef}::${input.externalEntityId}` } : {}),
@@ -346,7 +367,7 @@ export class GatewayService {
     if (!context.siteRefs.includes(siteRef)) throw fail("scope_denied", "site is outside authority context");
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw fail("invalid_request", "prepared input limit outside allowed range");
     if (maxBytes !== undefined && (!Number.isInteger(maxBytes) || maxBytes < 256 || maxBytes > 262144)) throw fail("invalid_request", "prepared input maxBytes must be an integer from 256 to 262144");
-    const state = await this.#store.load();
+    const state = this.#store.preparedState ? await this.#store.preparedState(siteRef, limit) : await readState(this.#store, ['worldRef', 'projections', 'sources'], {}, true);
     const evaluatedAt = this.#clock();
     const revision = materialSourceRevision(state);
     const allInputs = Object.values(state.projections).filter((projection) => projection.siteRef === siteRef);
@@ -361,7 +382,7 @@ export class GatewayService {
   }
 
   async #grants(context) {
-    const state = await this.#store.load();
+    const state = await readState(this.#store, ['worldRef']);
     const grant = this.#actionService?.getGrant(context.principalRef);
     const siteRefs = grant ? grant.siteRefs.filter((siteRef) => context.siteRefs.includes(siteRef)) : [...context.siteRefs];
     const capabilityRefs = grant?.capabilityRefs ?? [];
@@ -581,20 +602,38 @@ export class GatewayService {
     }
   }
 
-  #publishEvent({ type, principalRef = null, siteRef, affectedRef = null, reason, sourceRevision }) {
+  #publishEvent(input) {
+    for (const listener of this.#eventListeners) listener.check();
+    if (this.#store.appendEvent) {
+      this.#eventPersistenceQueue = this.#eventPersistenceQueue.then(async () => {
+        await this.#eventReady;
+        if (this.#eventFailure) throw this.#eventFailure;
+        await this.#store.appendEvent(input, this.#clock);
+      }).catch(error => { this.#eventFailure = error; for (const listener of this.#eventListeners) listener.close('event_persistence_unavailable'); });
+      return;
+    }
+    const { type, principalRef = null, siteRef, affectedRef = null, reason, sourceRevision } = input;
     const event = { eventId: randomUUID(), type, cursor: String(++this.#eventSequence), sourceRevision, affectedRef, watch: (siteRef || principalRef) ? { siteRefs: siteRef ? [siteRef] : [], principalRefs: principalRef ? [principalRef] : [] } : null, reason, occurredAt: this.#clock().toISOString(), correlationId: randomUUID() };
-    this.#events.push(event);
-    if (this.#events.length > this.#eventRetention) this.#events.shift();
     this.#eventPersistenceQueue = this.#eventPersistenceQueue.then(async () => {
       await this.#eventReady;
-      await this.#store.transaction((state) => {
-        if (!state.audit.some((entry) => entry.type === "gateway.event" && entry.event?.eventId === event.eventId)) state.audit.push({ type: "gateway.event", event, recordedAt: this.#clock().toISOString() });
+      if (this.#eventFailure) throw this.#eventFailure;
+      await writeState(this.#store, state => {
+        if (!state.audit.some(entry => entry.type === 'gateway.event' && entry.event?.eventId === event.eventId)) state.audit.push({ type: 'gateway.event', event, recordedAt: event.occurredAt });
       });
-    }).catch(() => undefined);
+      this.#acceptEvent(event);
+    }).catch(error => { this.#eventFailure = error; for (const listener of this.#eventListeners) listener.close('event_persistence_unavailable'); });
+  }
+
+  #acceptEvent(event) {
+    if (this.#events.some(previous => previous.eventId === event.eventId)) return;
+    this.#eventSequence = Math.max(this.#eventSequence, Number(event.cursor));
+    this.#events.push(structuredClone(event));
+    this.#events.sort((left, right) => Number(left.cursor) - Number(right.cursor));
+    this.#events = this.#events.slice(-this.#eventRetention);
     for (const listener of this.#eventListeners) {
-      if (listener.check() && (listener.siteRef === siteRef || listener.principalRef === principalRef) && Number(event.cursor) > listener.afterCursor) {
+      if (listener.check() && (event.watch?.siteRefs.includes(listener.siteRef) || event.watch?.principalRefs.includes(listener.principalRef)) && Number(event.cursor) > listener.afterCursor) {
         listener.afterCursor = Number(event.cursor);
-        try { listener.onEvent(structuredClone(event)); } catch { listener.close("stream_disconnected"); }
+        try { listener.onEvent(structuredClone(event)); } catch { listener.close('stream_disconnected'); }
       }
     }
   }
@@ -682,22 +721,24 @@ export class GatewayService {
     const encoded = JSON.stringify(events);
     if (Buffer.byteLength(encoded, "utf8") > 64 * 1024) throw fail("invalid_request", "trace batch exceeds the 64 KiB development limit");
     const traceBatchRef = randomUUID();
-    await this.#store.transaction((state) => state.audit.push({ type: "gateway.trace", traceBatchRef, principalRef: context.principalRef, siteRefs: [...context.siteRefs], traceNamespace, requestId, correlationId, worldRef, executionEnvironmentRef, events: structuredClone(events), recordedAt: this.#clock().toISOString() }));
+    await writeState(this.#store, (state) => state.audit.push({ type: "gateway.trace", traceBatchRef, principalRef: context.principalRef, siteRefs: [...context.siteRefs], traceNamespace, requestId, correlationId, worldRef, executionEnvironmentRef, events: structuredClone(events), recordedAt: this.#clock().toISOString() }));
     return { traceBatchRef, traceNamespace, acceptedEventCount: events.length, custody: "pwce_bounded_development", limitations: ["PWCE stores and returns custody metadata only; Lifestream owns trace semantics and interpretation."] };
   }
 
   async #restoreEvents() {
-    const state = await this.#store.load();
-    this.#worldRef = state.worldRef;
-    const persisted = state.audit.filter((entry) => entry.type === "gateway.event" && entry.event).map((entry) => entry.event).sort((left, right) => Number(left.cursor) - Number(right.cursor));
-    this.#eventSequence = persisted.reduce((maximum, event) => Math.max(maximum, Number(event.cursor) || 0), 0);
-    this.#events = persisted.slice(-this.#eventRetention);
+    const log = this.#store.readEventLog ? await this.#store.readEventLog(this.#eventRetention) : await (async () => {
+      const state = await this.#store.load();
+      const events = state.audit.filter(entry => entry.type === 'gateway.event' && entry.event).map(entry => entry.event).sort((a,b) => Number(a.cursor)-Number(b.cursor));
+      return { worldRef: state.worldRef, events: events.slice(-this.#eventRetention), sequence: events.reduce((max,event) => Math.max(max,Number(event.cursor)||0),0) };
+    })();
+    this.#worldRef ??= log.worldRef;
+    this.#eventSequence = Math.max(this.#eventSequence, log.sequence);
+    this.#events = [...new Map([...log.events, ...this.#events].map(event => [event.eventId,event])).values()].sort((a,b) => Number(a.cursor)-Number(b.cursor)).slice(-this.#eventRetention);
   }
 
   async #evidence(context, { evidenceRef }) {
     if (!evidenceRef) throw fail("invalid_request", "evidence.get requires evidenceRef");
-    const state = await this.#store.load();
-    const observation = state.observations.find((candidate) => candidate.recordId === evidenceRef);
+    const observation = this.#store.observation ? await this.#store.observation(evidenceRef) : (await this.#store.load()).observations.find(candidate => candidate.recordId === evidenceRef);
     if (!observation) return { status: "unknown", reason: "evidence_not_found" };
     if (!context.siteRefs.includes(observation.payload.siteRef)) throw fail("scope_denied", "evidence is outside authority context");
     return {
@@ -718,7 +759,7 @@ export class GatewayService {
   }
 
   async #audit(type, details) {
-    await this.#store.transaction((state) => state.audit.push({ type, ...details, recordedAt: this.#clock().toISOString() }));
+    await writeState(this.#store, (state) => state.audit.push({ type, ...details, recordedAt: this.#clock().toISOString() }));
   }
 }
 

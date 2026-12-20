@@ -1,3 +1,4 @@
+import { readState } from '../runtime/storage-operations.js';
 import Ajv from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import {urgentConditionContracts,urgentConditionSchema} from '../gateway/urgent-condition-contracts.js';
@@ -22,7 +23,7 @@ export async function urgentConditionRequest({req,res,pathname,gateway,store,ser
  };
  const context=current();
  const response=await service.request(request,{principalRef:context.principalRef,assertCurrent:current});
- current(await store.load());if(!validResponse(response))throw fail('condition_response_invalid',500);
+ current(await readState(store, ['worldRef']));if(!validResponse(response))throw fail('condition_response_invalid',500);
  if(Buffer.byteLength(JSON.stringify(response))>urgentConditionContracts.maximumResponseBytes)throw fail('condition_response_limit',500);
  json(res,200,response);return true;
 }

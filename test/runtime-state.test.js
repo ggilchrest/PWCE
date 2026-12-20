@@ -24,7 +24,7 @@ test("registers site-qualified identities and persists them across reload", asyn
   const directory = await mkdtemp(join(tmpdir(), "pwce-state-"));
   const path = join(directory, "state.json");
   await configuredStore(path);
-  const reloaded = new StateStore({ path });
+  const reloaded = new StateStore({ path, readOnly: true });
   const state = await reloaded.load();
   assert.equal(state.schemaVersion, 1);
   assert.equal(state.sites["home.one"].name, "Home One");
@@ -58,7 +58,7 @@ test("admits an observation, updates current state, and retains provenance", asy
   assert.deepEqual(validateEnvelope(result.observation), []);
   assert.equal(result.projection.value, 21.5);
   assert.equal((await getCurrent(store, { siteRef: "home.one", externalEntityId: "sensor.temperature", property: "temperature" })).status, "known");
-  const persisted = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
+  const persisted = await store.load();
   assert.equal(persisted.observations.length, 1);
   assert.equal(persisted.audit[0].type, "observation.accepted");
 });

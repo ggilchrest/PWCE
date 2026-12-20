@@ -20,5 +20,5 @@ test('incident backup rejects changed media, symlinks, Git custody and overwriti
  await mkdir(join(root,'.git'));await assert.rejects(createIncidentBackup(source,join(root,'git')),/outside Git/);
 });
 test('restored world custody cannot initialize a live StateStore',async t=>{
- const {StateStore}=await import('../src/runtime/state-store.js');const root=await mkdtemp(join(tmpdir(),'pwce-quarantine-'));t.after(()=>rm(root,{recursive:true,force:true}));await writeFile(join(root,'restore-quarantine.json'),'{}');await assert.rejects(new StateStore({path:join(root,'world.json')}).load(),/quarantined/);
+ const {StateStore}=await import('../src/runtime/state-store.js');const root=await mkdtemp(join(tmpdir(),'pwce-quarantine-'));t.after(()=>rm(root,{recursive:true,force:true}));await writeFile(join(root,'restore-quarantine.json'),'{}');await assert.rejects(async()=>new StateStore({path:join(root,'world.json')}).load(),/quarantined/);
 });

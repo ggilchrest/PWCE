@@ -1,7 +1,9 @@
+import { readState, writeState } from '../runtime/storage-operations.js';
 import { randomUUID } from "node:crypto";
 import { ensureEntity } from "./identity.js";
 import { integrityValue } from "../contract-foundation/contract-foundation.js";
 import { canonicalize } from "../contract-foundation/canonical-json.js";
+import { reduceObservationTies } from "./observation-compute.js";
 
 const WORLD_ID = "018f0000-0000-7000-8000-000000000100";
 const ENVIRONMENT_ID = "018f0000-0000-7000-8000-000000000300";
@@ -26,17 +28,18 @@ function observationFingerprint({ siteRef, sourceRef, externalEntityId, property
 }
 
 export async function ingestObservation(store, input, { now = () => new Date() } = {}) {
+  input = structuredClone(input);
   const eventTime = timestamp(input.eventTime, "eventTime");
   const recordedAt = timestamp(now(), "recordedAt");
   if (!input.siteRef || !input.sourceRef || !input.externalEntityId || !input.property) throw new Error("siteRef, sourceRef, externalEntityId, and property are required");
-  const outcome = await store.transaction((state) => {
+  const outcome = await writeState(store, (state, tx) => {
     const source = state.sources[input.sourceRef];
     if (!source) throw new Error(`unknown source: ${input.sourceRef}`);
     if (source.siteRef !== input.siteRef) throw new Error("source site does not match observation site");
     const entity = ensureEntity(state, input);
     const idempotencyKey = input.idempotencyKey ?? randomUUID();
-    const existingRecordId = state.idempotencyKeys[idempotencyKey];
-    const existing = existingRecordId ? state.observations.find((observation) => observation.recordId === existingRecordId) : undefined;
+    const existingRecordId = Object.hasOwn(state.idempotencyKeys, idempotencyKey) ? state.idempotencyKeys[idempotencyKey] : undefined;
+    const existing = existingRecordId ? (tx ? tx.observationById(existingRecordId) : state.observations.find((observation) => observation.recordId === existingRecordId)) : undefined;
     if (existing) {
       const existingFingerprint = observationFingerprint({ siteRef: existing.payload.siteRef, sourceRef: existing.sourceId, externalEntityId: existing.payload.entityRef.split("::").slice(1).join("::"), property: existing.payload.property, value: existing.payload.value, eventTime: existing.eventTime, freshnessMs: existing.payload.freshnessMs, quality: existing.payload.quality });
       const incomingFingerprint = observationFingerprint({ siteRef: input.siteRef, sourceRef: source.sourceRef, externalEntityId: input.externalEntityId, property: input.property, value: input.value, eventTime, freshnessMs: input.freshnessMs ?? null, quality: input.quality ?? "nominal" });
@@ -66,11 +69,8 @@ export async function ingestObservation(store, input, { now = () => new Date() }
     state.idempotencyKeys[idempotencyKey] = observation.recordId;
     const key = projectionKey(entity.entityRef, input.property);
     const current = state.projections[key];
-    const relevant = state.observations.filter((candidate) => sameProjectionObservation(candidate, entity.entityRef, input.property));
-    const latestEventTime = relevant.reduce((latest, candidate) => candidate.eventTime > latest ? candidate.eventTime : latest, "");
-    const latest = relevant.filter((candidate) => candidate.eventTime === latestEventTime);
-    const values = new Map(latest.map((candidate) => [canonicalize(candidate.payload.value), candidate]));
-    const selected = latest.at(-1);
+    const relevant = tx ? tx.latestObservations(entity.entityRef, input.property) : state.observations.filter((candidate) => sameProjectionObservation(candidate, entity.entityRef, input.property));
+    const { selected, values } = reduceObservationTies(relevant, Boolean(tx));
     const conflicted = values.size > 1;
     state.projections[key] = { entityRef: entity.entityRef, siteRef: input.siteRef, property: input.property, value: selected.payload.value, eventTime: selected.eventTime, recordedAt: selected.recordedAt, sourceRef: selected.sourceId, observationRef: selected.recordId, freshnessMs: selected.payload.freshnessMs, quality: selected.payload.quality, knowledgeState: conflicted ? "conflicted" : "current", contradictions: conflicted ? [...values.values()].map((candidate) => ({ observationRef: candidate.recordId, sourceRef: candidate.sourceId, value: candidate.payload.value, eventTime: candidate.eventTime })) : [], revision: (current?.revision ?? 0) + 1 };
     state.audit.push({ type: "observation.accepted", recordId: observation.recordId, siteRef: input.siteRef, recordedAt });
@@ -110,8 +110,8 @@ export function qualifyProjection(projection, at) {
 }
 
 export async function getCurrent(store, { siteRef, externalEntityId, property, now = () => new Date() }) {
-  const state = await store.load();
   const entityRef = `${siteRef}::${externalEntityId}`;
+  const state = await readState(store, [], { projections: [projectionKey(entityRef, property)] });
   const projection = state.projections[projectionKey(entityRef, property)];
   if (!projection) return { status: "unknown", reason: "no_accepted_observation", siteRef, entityRef, property };
   return qualifyProjection(projection, now());

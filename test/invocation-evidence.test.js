@@ -1,13 +1,13 @@
 import test from 'node:test';
+import { assertPinnedArtifacts } from './helpers/pinned-artifacts.js';
 import assert from 'node:assert/strict';
+import {createEvidenceGatewayFixture} from './helpers/evidence-gateway-fixture.js';
 import {createHash,randomUUID} from 'node:crypto';
-import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import {StateStore,emptyState} from '../src/runtime/state-store.js';
 import {ActionService} from '../src/actions/action-service.js';
-import {createGatewayHttpBinding} from '../src/http/gateway-server.js';
 import {dispatchBundle} from '../src/gateway/dispatch-bundle.js';
 import {invocationContracts,invocationSchema} from '../src/actions/invocation-contracts.js';
 import {invocationEvidence} from '../src/actions/invocation-evidence.js';
@@ -27,26 +27,12 @@ async function fixture(t,{preconditions=false,status='succeeded',effect=true,rec
     ...(reconcileResult?{async reconcile(){reconciliations++;return reconcileResult;}}:{})
   }});
   actions.registerGrant({principalRef:'agent.fixture',siteRefs:['home.one'],capabilityRefs:['home.light.set_level']});
-  const binding=createGatewayHttpBinding({store,token,dispatcherToken,actionService:actions});
-  const server=createServer((req,res)=>binding.handle(req,res,new URL(req.url,'http://127.0.0.1').pathname));
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));binding.gateway.close();});
-  const send=async(path,body,headers={},method=body===undefined?'GET':'POST')=>{
-    const response=await fetch(`http://127.0.0.1:${server.address().port}/gateway/v1${path}`,{method,headers:{authorization:`Bearer ${token}`,'content-type':'application/json',...headers},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(3000)});
-    return {status:response.status,headers:response.headers,body:await response.json()};
-  };
-  const identity={assistantRef:'assistant.synthetic',endpointRef:'endpoint.synthetic',participantRefs:['participant.synthetic'],audienceRef:'audience.synthetic'};
-  const authority=await send('/authority',{...identity,siteRefs:['home.one']}),scope={...identity,authorityContextRef:authority.body.authorityContextRef,worldRef:'world.personal.v1',executionEnvironmentRef:'test'};
-  const snapshot=await send('/request',{...scope,operation:'capabilities.getSnapshot'});
-  const request={...scope,profileId:'pwce-agent-gateway.v1',profileVersion:'1.0.0',dispatchProfileId:dispatchBundle.dispatchProfileId,dispatchProfileVersion:dispatchBundle.dispatchProfileVersion,
-    operation:'authority.authorizeDispatch',requestId:'synthetic-admission',correlationId:'synthetic-correlation',deadline:new Date(Date.now()+30000).toISOString(),snapshotRef:snapshot.body.snapshotRef,
-    capabilityRef:'home.light.set_level',capabilityVersion:'1.0.0',capabilityOperation:'light.set_level',siteRef:'home.one',targetEntityId:'light.synthetic',parameters:{level:0.5},idempotencyKey:'synthetic-original-admission',approvalRequired:false,approvalRef:null};
-  const headers={'x-pwce-dispatcher-token':dispatcherToken,'x-pwce-dispatch-contract':dispatchBundle.bundleDigest};
-  return {store,actions,send,request,headers,snapshot:snapshot.body,calls:()=>calls,checks:()=>checks,reconciliations:()=>reconciliations,scope};
+  const {send,request,headers,snapshot,scope}=await createEvidenceGatewayFixture(t,{store,actions,token,dispatcherToken});
+  return {store,actions,send,request,headers,snapshot,calls:()=>calls,checks:()=>checks,reconciliations:()=>reconciliations,scope};
 }
 
 test('public invocation contracts pin original admission and result schemas reproducibly',async()=>{
- const aggregate=createHash('sha256');for(const artifact of invocationContracts.artifacts){const bytes=await readFile(artifact.path);assert.equal(hash(bytes),artifact.sha256);aggregate.update(artifact.path).update('\0').update(bytes);}assert.equal(aggregate.digest('hex'),invocationContracts.bundleDigest);
+ await assertPinnedArtifacts(invocationContracts);
  assert.deepEqual(JSON.parse(await readFile('contracts/action-invocation/bundle-manifest.json')),invocationContracts);assert.equal(hash(invocationSchema.schemaJson),invocationSchema.artifact.sha256);assert.equal(Buffer.byteLength(invocationSchema.schemaJson),invocationSchema.artifact.byteLength);
  for(const [name,path] of [['OriginalAdmission','contracts/action-admission/evidence.schema.json'],['ProducerResult','contracts/capabilities/light-set-level/result.schema.json']])assert.deepEqual(schema.$defs[name],JSON.parse(await readFile(path)));
  assert.throws(()=>{invocationContracts.schemaArtifact.sha256='changed';});

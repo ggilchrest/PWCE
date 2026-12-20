@@ -1,5 +1,6 @@
+import { writeOrCheckGenerated } from './lib/generated-output.mjs';
 import { createHash } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 const catalogPath='contracts/capabilities/catalog.json', catalog=JSON.parse(await readFile(catalogPath,'utf8'));
 const paths=[catalogPath,...catalog.capabilities.flatMap(item=>[item.descriptor,item.inputSchema,item.resultSchema])];
 if(new Set(paths).size!==paths.length||paths.some(path=>!/^contracts\/capabilities\/[a-z0-9./-]+\.json$/.test(path)||path.includes('..')))throw new Error('invalid public capability artifact paths');
@@ -18,8 +19,4 @@ for(const item of catalog.capabilities){
 }
 const bundle={bundleId:catalog.bundleId,bundleVersion:catalog.bundleVersion,digestAlgorithm:'sha256-ordered-path-bytes-v1',bundleDigest:aggregate.digest('hex'),artifacts,capabilities:definitions};
 const output=`// Generated from public capability definitions and schemas.\nconst freeze=value=>{if(value&&typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value);}return value;};\nexport const capabilityContracts=freeze(${JSON.stringify(bundle,null,2)});\nexport const capabilitySchemas=freeze(${JSON.stringify(schemas,null,2)});\n`;
-let matches=true;
-for(const [path,value] of [['contracts/capabilities/bundle-manifest.json',JSON.stringify(bundle,null,2)+'\n'],['src/actions/capability-contracts.js',output]]){
- if(process.argv.includes('--write'))await writeFile(path,value);else if(await readFile(path,'utf8').catch(()=>'')!==value)matches=false;
-}
-console.log(JSON.stringify({bundleId:bundle.bundleId,bundleVersion:bundle.bundleVersion,bundleDigest:bundle.bundleDigest,byteIdentical:matches}));if(!matches)process.exitCode=1;
+await writeOrCheckGenerated([['contracts/capabilities/bundle-manifest.json',JSON.stringify(bundle,null,2)+'\n'],['src/actions/capability-contracts.js',output]], {bundleId:bundle.bundleId,bundleVersion:bundle.bundleVersion,bundleDigest:bundle.bundleDigest});

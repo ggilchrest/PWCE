@@ -14,17 +14,17 @@ import {incidentAccessRecord} from '../src/incidents/access-audit.js';
 const token='synthetic-private-credential-keep-out-of-audit';
 const summary='synthetic-private-summary-keep-out-of-audit';
 const raw=Buffer.from('synthetic-private-media-keep-out-of-audit');
-async function fixture(t,{studio=false,failed=false}={}){
+async function fixture(t,{studio=false,failed=false,backend,beforeCommit}={}){
  const directory=mkdtempSync(join(tmpdir(),'pwce-access-audit-')),path=join(directory,'state.json');let now=Date.now();
  const incidents=new IncidentService({directory:join(directory,'incidents'),quotaBytes:4096,automatic:false,now:()=>now,zones:[{zoneRef:'zone.fixture',siteRef:'home.one',enabled:true,recordingAuthorized:true,eventClasses:['door.open']}],recorder:failed?null:{retain:async({from,to})=>({bytes:raw,mime:'image/png',actualStart:from,actualEnd:to})}});
  const incident=incidents.trigger({eventRef:'event.fixture',siteRef:'home.one',zoneRef:'zone.fixture',eventClass:'door.open',occurredAt:new Date(now).toISOString(),summary});now+=60001;await incidents.tick();
- const store=new StateStore({path});await store.load();
+ const store=new StateStore({path,backend,beforeCommit});await store.load();
  const mediaPrincipals=studio?['principal.studio.api']:['agent.reader'];
  let server,gateway;
  if(studio){({server}=await createStudioHttpServer({store,incidents,incidentMediaPrincipals:mediaPrincipals,env:{PWCE_STUDIO_TOKEN:token},service:{siteRefs:['home.one'],siteRef:'home.one',entityId:'light.fixture',stop(){}}}));}
  else {const binding=createGatewayHttpBinding({store,incidents,incidentMediaPrincipals:mediaPrincipals,token,principalRef:'agent.reader',siteRefs:['home.one']});gateway=binding.gateway;server=createServer((req,res)=>void binding.handle(req,res,new URL(req.url,'http://localhost').pathname));}
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
- t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));gateway?.close();incidents.close();rmSync(directory,{recursive:true,force:true});});
+ t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));gateway?.close();incidents.close();await store.close?.();rmSync(directory,{recursive:true,force:true});});
  const base='http://127.0.0.1:'+server.address().port,headers={authorization:'Bearer '+token,'content-type':'application/json','x-pwce-incident-contract':incidentContracts.bundleDigest};
  const post=(url,body,h=headers)=>fetch(base+url,{method:'POST',headers:h,body:JSON.stringify(body)});
  const authority=studio?null:await(await post('/gateway/v1/authority',{siteRefs:['home.one'],assistantRef:'private-assistant-fixture',endpointRef:'private-endpoint-fixture',participantRefs:['private-person-fixture'],audienceRef:'private-audience-fixture'})).json();
@@ -40,7 +40,7 @@ async function fixture(t,{studio=false,failed=false}={}){
 
 test('Gateway list/get/media persist redacted admission before disclosure and survive restart',async t=>{
  const x=await fixture(t);for(const operation of ['list','get','media']){const response=await x.request(operation);assert.equal(response.status,200);const receipt=(await x.audits()).at(-1);assert.equal(receipt.operation,operation);assert.equal(receipt.outcome,'admitted');assert.match(receipt.principalDigest,/^[a-f0-9]{64}$/);assert.match(receipt.scopeDigest,/^[a-f0-9]{64}$/);if(operation==='media')assert.deepEqual(Buffer.from(await response.arrayBuffer()),raw);else assert.equal((await response.json()).incidents[0].summary,summary);}
- const reopened=new StateStore({path:x.path});assert.deepEqual((await reopened.load()).audit,await x.audits());
+ const reopened=new StateStore({path:x.path,readOnly:true});assert.deepEqual((await reopened.load()).audit,await x.audits());
  const persisted=readFileSync(x.path,'utf8');for(const secret of [token,summary,raw.toString(),x.headers.authorization,'private-assistant-fixture','private-endpoint-fixture','private-person-fixture','private-audience-fixture'])assert.ok(!persisted.includes(secret),secret);
  assert.equal((await x.audits()).length,3);
 });
@@ -66,7 +66,7 @@ test('Gateway media permission revoked during durable audit releases no evidence
 });
 
 test('real audit persistence failure withholds Gateway metadata/media and denied-request details',async t=>{
- const x=await fixture(t);mkdirSync(x.path+'.tmp');for(const operation of ['list','get','media']){const response=await x.request(operation);assert.equal(response.status,503);assert.deepEqual(await response.json(),{error:{code:'incident_audit_unavailable',message:'incident_audit_unavailable'}});}
+ const x=await fixture(t,{backend:'json'});mkdirSync(x.path+'.tmp');for(const operation of ['list','get','media']){const response=await x.request(operation);assert.equal(response.status,503);assert.deepEqual(await response.json(),{error:{code:'incident_audit_unavailable',message:'incident_audit_unavailable'}});}
  const denied=await x.request('media',{audienceRef:'shared'});assert.equal(denied.status,503);assert.equal((await x.audits()).length,0);rmSync(x.path+'.tmp',{recursive:true});assert.equal((await x.request('media')).status,200);
 });
 
@@ -77,8 +77,26 @@ test('Studio list/media use the durable audit and reject unauthorized site and m
 });
 
 test('Studio audit failure withholds list/media and prevents retry mutation',async t=>{
- const ready=await fixture(t,{studio:true});mkdirSync(ready.path+'.tmp');for(const op of ['list','media']){const response=await ready.studioRequest(op);assert.equal(response.status,503);assert.equal((await response.json()).code,'incident_audit_unavailable');}
- const failed=await fixture(t,{studio:true,failed:true});mkdirSync(failed.path+'.tmp');assert.equal((await failed.studioRequest('retry')).status,503);assert.equal(failed.incidents.get(failed.incident.evidenceRef,['home.one']).state,'failed');rmSync(failed.path+'.tmp',{recursive:true});assert.equal((await failed.studioRequest('retry')).status,200);assert.equal(failed.incidents.get(failed.incident.evidenceRef,['home.one']).state,'pending');assert.equal((await failed.audits()).at(-1).operation,'retry');
+ const ready=await fixture(t,{studio:true,backend:'json'});mkdirSync(ready.path+'.tmp');for(const op of ['list','media']){const response=await ready.studioRequest(op);assert.equal(response.status,503);assert.equal((await response.json()).code,'incident_audit_unavailable');}
+ const failed=await fixture(t,{studio:true,failed:true,backend:'json'});mkdirSync(failed.path+'.tmp');assert.equal((await failed.studioRequest('retry')).status,503);assert.equal(failed.incidents.get(failed.incident.evidenceRef,['home.one']).state,'failed');rmSync(failed.path+'.tmp',{recursive:true});assert.equal((await failed.studioRequest('retry')).status,200);assert.equal(failed.incidents.get(failed.incident.evidenceRef,['home.one']).state,'pending');assert.equal((await failed.audits()).at(-1).operation,'retry');
+});
+
+test('SQLite commit failure withholds Gateway and Studio evidence and prevents retry mutation',async t=>{
+ for(const studio of [false,true]){
+  let blocked=false;
+  const x=await fixture(t,{studio,backend:'sqlite',beforeCommit(){if(blocked)throw Error('synthetic_sqlite_commit_failure');}});
+  blocked=true;
+  for(const operation of ['list','media']){
+   const response=await(studio?x.studioRequest(operation):x.request(operation));
+   assert.equal(response.status,503);assert.doesNotMatch(await response.text(),/synthetic-private|content-sha256/);
+  }
+  assert.equal((await x.audits()).length,0);blocked=false;
+  assert.equal((await(studio?x.studioRequest('media'):x.request('media'))).status,200);
+ }
+ let blocked=false;
+ const x=await fixture(t,{studio:true,failed:true,backend:'sqlite',beforeCommit(){if(blocked)throw Error('synthetic_sqlite_commit_failure');}});
+ blocked=true;assert.equal((await x.studioRequest('retry')).status,503);assert.equal(x.incidents.get(x.incident.evidenceRef,['home.one']).state,'failed');
+ blocked=false;assert.equal((await x.studioRequest('retry')).status,200);
 });
 
 test('Studio logout while admission persists cannot release media',async t=>{

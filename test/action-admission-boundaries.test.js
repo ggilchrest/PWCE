@@ -100,8 +100,8 @@ test('grant or authority changes during durable start prevent the target crossin
     const e = setup();
     let current = true;
     const admitted = await e.actions.authorizeDispatch(request());
-    e.store.subscribe(state => {
-      if (state.audit.at(-1)?.type !== 'action.started') return;
+    e.store.subscribe((state, _result, previous) => {
+      if (!state.audit.slice(previous.audit.length).some(entry => entry.type === 'action.started')) return;
       if (kind === 'grant') e.actions.registerGrant({ principalRef: 'agent.fixture', siteRefs: [], capabilityRefs: [] });
       else current = false;
     });
@@ -168,7 +168,7 @@ test('a failed admission write is never exposed in memory or sent to a target', 
   const directory = await mkdtemp(join(tmpdir(), 'pwce-admission-write-failure-'));
   const path = join(directory, 'state.json');
   try {
-    const store = new StateStore({ path, state: emptyState() }), fake = target(), actions = new ActionService({ store, target: fake });
+    const store = new StateStore({ backend: 'json', path, state: emptyState() }), fake = target(), actions = new ActionService({ store, target: fake });
     register(actions);
     await mkdir(path); // Atomic rename of a file over this directory must fail.
     await assert.rejects(() => actions.authorizeDispatch(request()));
@@ -199,7 +199,7 @@ test('a failed start write prevents effects and preserves the last committed adm
   const directory = await mkdtemp(join(tmpdir(), 'pwce-start-write-failure-'));
   const path = join(directory, 'state.json');
   try {
-    const store = new StateStore({ path, state: emptyState() }), fake = target(), actions = new ActionService({ store, target: fake });
+    const store = new StateStore({ backend: 'json', path, state: emptyState() }), fake = target(), actions = new ActionService({ store, target: fake });
     register(actions);
     const admitted = await actions.authorizeDispatch(request());
     await rm(path);

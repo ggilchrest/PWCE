@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { SQLiteStateStore } from './sqlite-state-store.js';
 
 export const CURRENT_STATE_VERSION = 1;
 
@@ -37,13 +38,15 @@ export class StateStore {
   #listeners = new Set();
   #transactionQueue = Promise.resolve();
 
-  constructor({ path, state } = {}) {
+  constructor({ path, state, backend = process.env.PWCE_STORAGE_BACKEND, ...options } = {}) {
+    if (backend === 'sqlite') return new SQLiteStateStore({ path, state, ...options });
     if (!path && !state) throw new Error("StateStore requires path or state");
     this.#path = path;
     this.#state = state ? migrateState(structuredClone(state)) : null;
   }
 
   async load() {
+    if (this.#path && existsSync(`${this.#path}.sqlite-migrated.json`)) throw new Error('state_json_already_migrated');
     if(this.#path && existsSync(join(dirname(this.#path),"restore-quarantine.json")))throw new Error("Restored PWCE custody is quarantined; review fresh authority and source bindings before live use");
     if (this.#state) return structuredClone(this.#state);
     try {
@@ -63,9 +66,11 @@ export class StateStore {
 
   async #persist(state) {
     if (!this.#path) return;
+    if (existsSync(`${this.#path}.migration.lock`) || existsSync(`${this.#path}.sqlite-migrated.json`)) throw new Error('state_json_migration_fenced');
     await mkdir(dirname(this.#path), { recursive: true });
     const temporaryPath = `${this.#path}.tmp`;
     await writeFile(temporaryPath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+    if (existsSync(`${this.#path}.migration.lock`) || existsSync(`${this.#path}.sqlite-migrated.json`)) throw new Error('state_json_migration_fenced');
     await rename(temporaryPath, this.#path);
   }
 
@@ -75,21 +80,24 @@ export class StateStore {
     return () => this.#listeners.delete(listener);
   }
 
-  transaction(mutator) {
+  transaction(mutator, { returnState = true } = {}) {
     const operation = this.#transactionQueue.then(async () => {
       const state = await this.load();
       const next = structuredClone(state);
       const result = await mutator(next);
       next.revision += 1;
-      const committed = migrateState(next);
+      const committed = migrateState(structuredClone(next));
       await this.#persist(committed);
       this.#state = committed;
+      const notifications = [];
       for (const listener of this.#listeners) {
-        try { listener(structuredClone(this.#state), structuredClone(result), structuredClone(state)); } catch { /* Observers cannot roll back a committed state change. */ }
+        try { const notification = listener(structuredClone(this.#state), structuredClone(result), structuredClone(state)); if (notification?.then) notifications.push(notification); } catch { /* Observers cannot roll back a committed state change. */ }
       }
-      return { result, state: structuredClone(this.#state) };
+      return { outcome: returnState ? { result: structuredClone(result), state: structuredClone(this.#state) } : { result: structuredClone(result) }, notifications };
     });
     this.#transactionQueue = operation.catch(() => undefined);
-    return operation;
+    // Observers may enqueue a durable follow-up. Wait outside the writer turn,
+    // so an observer's transaction cannot deadlock behind its own publisher.
+    return operation.then(async ({ outcome, notifications }) => { await Promise.all(notifications); return outcome; });
   }
 }

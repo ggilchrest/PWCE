@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Inspect local context — PWCE</title><link rel="stylesheet" href="../assets/docs.css"></head>
-<body><header class="doc-header"><a href="index.html">PWCE User Manual</a><span class="doc-meta">Updated 2026-09-25</span></header><main>
+<body><header class="doc-header"><a href="index.html">PWCE User Manual</a><span class="doc-meta">Updated 2026-11-07</span></header><main>
 <h1>Inspect local context and request a safe action</h1>
 <p class="lede">Use this local development journey to see what PWCE knows, inspect its evidence, and prepare a reversible light action without claiming that it succeeded too early.</p>
 <h2>What you'll do here</h2><p>You will open PWCE Studio, sign in when Human access is configured, choose the Home Assistant site you want to inspect, check its connection state, review the latest observation, see whether it is known, stale, or conflicted, preview a brightness request, complete the local approval step, and explicitly dispatch the approved Action. You can also review pending requests from an external Assistant in a separate panel. The default setup keeps live effects disabled.</p>
@@ -87,4 +87,4 @@
 <p>The connection reads a complete snapshot, then follows numbered changes. Older versions stay marked stale. A missing history range requires a fresh snapshot. A resolved or expired condition stays closed; reading it never renews it. A receipt means that the connection received an exact version. It does not mean that you saw it or that the condition was resolved.</p>
 <p>Your Assistant still needs its own enabled event classes, audience checks, interruption rules and quiet-hours settings before speaking. This feed cannot activate a camera, retain media, send an away notification or operate a device. Existing incident recording and evidence review stay separate.</p>
 <p>For a safe check, follow <a href="../qa/inspect-local-context.html#urgent-conditions">Qualified condition checks</a>. The check creates disposable synthetic sources and local test servers. You do not need to configure a real sensor or restart your saved service.</p>
-</main><footer class="doc-footer">PWCE User Manual · Last updated 2026-09-25</footer></body></html>
+<h2 id="storage-maintenance">After storage maintenance</h2><p>Your current context, history and original approval and action references stay available after a checked storage conversion. Reconnect an Assistant to replay saved change notices. An uncertain action is not sent again automatically. Follow <a href="recover-local-candidate.html#storage-maintenance">the recovery walkthrough</a> when an operator needs to move or restore storage.</p></main><footer class="doc-footer">PWCE User Manual · Last updated 2026-09-25</footer></body></html>

@@ -1,7 +1,7 @@
 import test from 'node:test';
+import { assertPinnedArtifacts } from './helpers/pinned-artifacts.js';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { StateStore, emptyState } from '../src/runtime/state-store.js';
 import { ActionService } from '../src/actions/action-service.js';
@@ -39,12 +39,7 @@ async function fixture(t, { enabled = true, result = { status: 'succeeded', exte
 test('dispatch bundle pins its public schema bytes and unchanged core dependency', async () => {
   const manifest = JSON.parse(await readFile('contracts/gateway-dispatch/bundle-manifest.json', 'utf8'));
   assert.deepEqual(manifest, dispatchBundle);
-  const aggregate = createHash('sha256');
-  for (const artifact of manifest.artifacts) {
-    const bytes = await readFile(artifact.path); aggregate.update(artifact.path).update('\0').update(bytes);
-    assert.equal(createHash('sha256').update(bytes).digest('hex'), artifact.sha256);
-  }
-  assert.equal(aggregate.digest('hex'), manifest.bundleDigest);
+  await assertPinnedArtifacts(manifest);
   assert.deepEqual(manifest.requiredGatewayBundle, { bundleId: gatewayBundle.bundleId, bundleVersion: gatewayBundle.bundleVersion, bundleDigest: gatewayBundle.bundleDigest });
   assert.throws(() => { dispatchBundle.requiredGatewayBundle.bundleDigest = 'changed'; });
 });

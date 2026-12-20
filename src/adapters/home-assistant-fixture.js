@@ -1,3 +1,4 @@
+import { readState, writeState } from '../runtime/storage-operations.js';
 import { ingestObservation } from "../domain/observation-service.js";
 
 export class HomeAssistantFixtureAdapter {
@@ -42,13 +43,13 @@ export class HomeAssistantFixtureAdapter {
   }
 
   async health() {
-    const state = await this.#store.load();
+    const state = await readState(this.#store, ['sources']);
     const source = state.sources[this.#sourceRef];
     return { siteRef: this.#siteRef, sourceRef: this.#sourceRef, status: source?.status ?? "unknown", lastSequence: source?.lastSequence ?? null, lastEventTime: source?.lastEventTime ?? null, lastStatusReason: source?.lastStatusReason ?? null };
   }
 
   async #setStatus(status, reason, details = {}) {
-    await this.#store.transaction((state) => {
+    await writeState(this.#store, (state) => {
       const source = state.sources[this.#sourceRef];
       if (!source) throw new Error(`unknown source: ${this.#sourceRef}`);
       Object.assign(source, { status, lastStatusReason: reason, ...details, statusChangedAt: this.#now().toISOString(), revision: (source.revision ?? 0) + 1 });

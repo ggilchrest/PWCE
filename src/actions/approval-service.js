@@ -1,3 +1,4 @@
+import { readState, writeState } from '../runtime/storage-operations.js';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from "node:crypto";
 import { capabilityFor } from "./capability-catalog.js";
@@ -37,11 +38,12 @@ export class ApprovalService {
     this.#clock = clock;
   }
 
-  async request({ request, requestedBy, expiresInMs = 120_000 }) {
+  async request({ request, requestedBy, expiresInMs = 120_000, assertCurrent = () => {} }) {
+    assertCurrent();
     if (!Number.isInteger(expiresInMs) || expiresInMs < 1 || expiresInMs > 900_000) throw new Error("approval expiry outside allowed range");
     const createdAt = this.#clock().toISOString();
     const approval = { approvalRef: randomUUID(), actionFingerprint: actionFingerprint(request), requestedBy, principalRef: request.principalRef ?? null, siteRef: request.siteRef ?? null, capabilityRef: request.capabilityRef ?? null, status: "pending", createdAt, expiresAt: new Date(this.#clock().valueOf() + expiresInMs).toISOString(), approvedBy: null, approvedAt: null };
-    await this.#store.transaction((state) => { state.approvals[approval.approvalRef] = approval; state.audit.push({ type: "approval.requested", approvalRef: approval.approvalRef, recordedAt: createdAt }); });
+    await writeState(this.#store, (state) => { assertCurrent(); state.approvals[approval.approvalRef] = approval; state.audit.push({ type: "approval.requested", approvalRef: approval.approvalRef, recordedAt: createdAt }); });
     return approval;
   }
 
@@ -59,7 +61,7 @@ export class ApprovalService {
       status: 'pending', createdAt, expiresAt, approvedBy: null, approvedAt: null, gatewayReview: review, gatewaySnapshot: snapshot,
       confirmationDigest: hash(canonicalize({ review, snapshotSha256: snapshot.sha256, expiresAt })) };
     checkGatewayApproval(approval);
-    const result = await this.#store.transaction(state => {
+    const result = await writeState(this.#store, state => {
       assertCurrent();
       const existing = Object.values(state.approvals).find(item => item.gatewayReview && item.principalRef === request.principalRef && item.requestKey === request.idempotencyKey);
       if (existing) {
@@ -77,7 +79,7 @@ export class ApprovalService {
 
   /** Original qualified record only. This read does not advance expiry state. */
   async readGatewayEvidence({ principalRef, requestKey, requestFingerprint, originalSnapshotRef, assertCurrent }) {
-    assertCurrent();const state=await this.#store.load();assertCurrent();
+    assertCurrent();const state=this.#store.approvalsByRequest ? {approvals:Object.fromEntries((await this.#store.approvalsByRequest(principalRef,requestKey)).map(a=>[a.approvalRef,a]))} : await readState(this.#store,['approvals']);assertCurrent();
     const matches=Object.values(state.approvals).filter(item=>item.gatewayReview&&item.principalRef===principalRef&&item.requestKey===requestKey);if(matches.length>1)throw failure('approval_evidence_corrupt');const approval=matches[0];
     if(!approval||approval.actionFingerprint!==requestFingerprint||approval.gatewaySnapshot?.snapshotRef!==originalSnapshotRef)return null;
     checkGatewayApproval(approval);
@@ -96,7 +98,7 @@ export class ApprovalService {
   }
 
   async approve({ approvalRef, approvedBy, confirmationDigest, humanProof, assertCurrent = () => {} }) {
-    const result = await this.#store.transaction((state) => {
+    const result = await writeState(this.#store, (state) => {
       assertCurrent();
       const approval = state.approvals[approvalRef];
       if (!approval) throw new Error("approval not found");
@@ -129,13 +131,12 @@ export class ApprovalService {
 
   async listGateway({ siteRefs, limit = 20, after = null }) {
     if (!Array.isArray(siteRefs) || !Number.isInteger(limit) || limit < 1 || limit > 50 || (after !== null && (typeof after !== 'string' || after.length > 128))) throw failure('invalid_request');
-    const state = await this.#store.load();
-    const records = Object.values(state.approvals).filter(item => item.gatewayReview && siteRefs.includes(item.siteRef) && (after === null || item.approvalRef > after)).sort((a,b) => a.approvalRef.localeCompare(b.approvalRef));
+    const records = this.#store.approvalPage ? await this.#store.approvalPage(siteRefs, limit, after) : Object.values((await readState(this.#store, ['approvals'])).approvals).filter(item => item.gatewayReview && siteRefs.includes(item.siteRef) && (after === null || item.approvalRef > after)).sort((a,b) => a.approvalRef.localeCompare(b.approvalRef));
     return { approvals: records.slice(0,limit).map(item => approvalView(item)), nextCursor: records.length > limit ? records[limit - 1].approvalRef : null };
   }
 
   async get({ approvalRef }) {
-    const result = await this.#store.transaction((state) => {
+    const result = await writeState(this.#store, (state) => {
       const approval = state.approvals[approvalRef];
       if (!approval) return null;
       checkGatewayApproval(approval);
@@ -149,7 +150,7 @@ export class ApprovalService {
   }
 
   async verify({ approvalRef, request, capabilitySnapshot }) {
-    const state = await this.#store.load();
+    const state = await readState(this.#store, [], { approvals: [approvalRef] });
     const approval = state.approvals[approvalRef];
     checkGatewayApproval(approval);
     if (!approval || approval.status !== "approved") return false;

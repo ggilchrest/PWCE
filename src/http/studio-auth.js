@@ -1,11 +1,6 @@
+import { readState, writeState } from '../runtime/storage-operations.js';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-
-function sameSecret(left, right) {
-  if (typeof left !== "string" || typeof right !== "string") return false;
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
+import { sameSecret } from "./same-secret.js";
 
 const PASSWORD_KEY_BYTES = 32;
 const PASSWORD_SCRYPT_OPTIONS = { N: 16_384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 };
@@ -52,7 +47,7 @@ export function generateRecoveryCodes(count = 10) {
 export function createStudioAuthService({ store, clock = () => new Date() } = {}) {
   if (!store) throw new Error("Studio auth requires a state store");
   return {
-    async hasAccount() { return Boolean((await store.load()).studioAuth?.username); },
+    async hasAccount() { return Boolean((await readState(store, ['studioAuth'])).studioAuth?.username); },
     async initialize({ username, password, recoveryCodes } = {}) {
       if (typeof username !== "string" || !/^[a-zA-Z0-9._-]{1,64}$/.test(username)) throw invalid("username must be 1 to 64 letters, numbers, dots, underscores, or hyphens");
       if (!Array.isArray(recoveryCodes) || recoveryCodes.length < 1 || recoveryCodes.length > 32 || recoveryCodes.some((code) => normalizeRecoveryCode(code).length < 16)) throw invalid("at least one valid recovery code is required");
@@ -60,7 +55,7 @@ export function createStudioAuthService({ store, clock = () => new Date() } = {}
       const normalizedCodes = recoveryCodes.map(normalizeRecoveryCode);
       if (new Set(normalizedCodes).size !== normalizedCodes.length) throw invalid("recovery codes must be unique");
       const account = { schemaVersion: 1, username, passwordHash, recoveryCodes: normalizedCodes.map((code) => ({ digest: recoveryDigest(code), usedAt: null })), principalRef: "principal.studio", createdAt: clock().toISOString(), revision: 1 };
-      await store.transaction((state) => {
+      await writeState(store, (state) => {
         if (state.studioAuth?.username) throw invalid("Studio account is already initialized");
         state.studioAuth = account;
         state.audit.push({ type: "studio.auth.initialized", username, recordedAt: account.createdAt });
@@ -68,7 +63,7 @@ export function createStudioAuthService({ store, clock = () => new Date() } = {}
       return { username, recoveryCodeCount: normalizedCodes.length, principalRef: account.principalRef };
     },
     async authenticate({ username, password } = {}) {
-      const account = (await store.load()).studioAuth;
+      const account = (await readState(store, ['studioAuth'])).studioAuth;
       const passwordHash = account?.passwordHash ?? DUMMY_PASSWORD_HASH;
       const verified = verifyPassword(password, passwordHash);
       if (!account || typeof username !== "string" || username !== account.username || !verified) return null;
@@ -77,9 +72,9 @@ export function createStudioAuthService({ store, clock = () => new Date() } = {}
     async authenticateRecovery({ code } = {}) {
       const digest = recoveryDigest(code);
       if (!digest || digest.length !== 64) return null;
-      const current = await store.load();
+      const current = await readState(store, ['studioAuth']);
       if (!current.studioAuth?.recoveryCodes?.some((candidate) => candidate.digest === digest && !candidate.usedAt)) return null;
-      const result = await store.transaction((state) => {
+      const result = await writeState(store, (state) => {
         const account = state.studioAuth;
         const recovery = account?.recoveryCodes?.find((candidate) => candidate.digest === digest && !candidate.usedAt);
         if (!account || !recovery) return null;

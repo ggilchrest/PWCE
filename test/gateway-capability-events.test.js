@@ -147,6 +147,9 @@ test('authenticated HTTP SSE carries the same scoped notification later returned
   const event = JSON.parse(frame.split('\n').find(line => line.startsWith('data: ')).slice(6));
   assert.ok(frame.includes(`id: ${event.cursor}`)); assert.deepEqual(event.watch, { siteRefs: [], principalRefs: ['agent.one'] });
   const replay = await post('events.subscribe', { siteRef: 'home.two' });
-  assert.deepEqual(replay.events, [event]); assert.equal(f.calls(), 0);
+  assert.deepEqual(changed(replay.events), [event]); assert.equal(f.calls(), 0);
+  // Re-registering the binding before the first request can already have
+  // committed an authority invalidation. Restoration must retain that event.
+  assert.ok(replay.events.every(item => item.watch.principalRefs.includes('agent.one')));
   await reader.cancel();
 });
