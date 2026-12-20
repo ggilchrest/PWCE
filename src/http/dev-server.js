@@ -1,5 +1,5 @@
 import { mkdir, readFile } from "node:fs/promises";
-import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { readState } from '../runtime/storage-operations.js';
 import { createServer } from "node:http";
 import { basename, dirname, extname, join, resolve, toNamespacedPath } from "node:path";
@@ -32,9 +32,39 @@ function storagePathKey(path) {
 }
 
 const reservedStoragePaths = new Map([
-  [storagePathKey(defaultSQLitePath), { backend: 'sqlite', path: defaultSQLitePath }],
-  [storagePathKey(legacyJSONPath), { backend: 'json', path: legacyJSONPath }]
+  [basename(storagePathKey(defaultSQLitePath)), { backend: 'sqlite', path: defaultSQLitePath }],
+  [basename(storagePathKey(legacyJSONPath)), { backend: 'json', path: legacyJSONPath }]
 ]);
+
+function storageIdentityUnavailable() {
+  return Object.assign(new Error('Studio state path identity could not be confirmed'), { code: 'storage_path_identity_unavailable' });
+}
+
+function physicalStorageDirectory(path) {
+  const missing = [];
+  let directory = path;
+  while (true) {
+    try {
+      const physical = realpathSync(directory);
+      const identity = statSync(physical, { bigint: true });
+      if (!identity.isDirectory()) throw storageIdentityUnavailable();
+      // Resolve an existing ancestor even for a destination whose directory
+      // does not yet exist. Never project through a dangling directory link.
+      return { key: storagePathKey(join(physical, ...missing)), identity: missing.length ? null : identity };
+    } catch (error) {
+      const parent = dirname(directory);
+      if (error.code !== 'ENOENT') throw error;
+      if (parent === directory || lstatSync(directory, { throwIfNoEntry: false })) throw storageIdentityUnavailable();
+      missing.unshift(basename(directory));
+      directory = parent;
+    }
+  }
+}
+
+function sameStorageIdentity(left, right) {
+  if (!left.ino || !right.ino) throw storageIdentityUnavailable();
+  return left.dev === right.dev && left.ino === right.ino;
+}
 
 function reservedStudioDestination(path, backend) {
   if (path === ':memory:') return undefined;
@@ -44,23 +74,34 @@ function reservedStudioDestination(path, backend) {
     const key = storagePathKey(target);
     if (visited.has(key)) throw Object.assign(new Error('state_regular_file_required'), { code: 'state_regular_file_required' });
     visited.add(key);
-    // The SQLite adapter resolves the parent directory and refuses file links.
-    const leaf = lstatSync(target, { throwIfNoEntry: false });
-    if (backend === 'sqlite' && leaf?.isSymbolicLink()) {
-      throw Object.assign(new Error('state_regular_file_required'), { code: 'state_regular_file_required' });
+
+    const leaf = lstatSync(target, { throwIfNoEntry: false, bigint: true });
+    if (leaf?.isSymbolicLink()) {
+      // SQLite never follows a file link, even if the target is missing.
+      if (backend === 'sqlite') throw Object.assign(new Error('state_regular_file_required'), { code: 'state_regular_file_required' });
+      target = resolve(realpathSync(dirname(target)), readlinkSync(target));
+      continue;
     }
-    let reserved = reservedStoragePaths.get(key);
-    if (!reserved) {
-      try {
-        const parent = storagePathKey(realpathSync(dirname(target)));
-        reserved = reservedStoragePaths.get(join(parent, basename(key)));
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
+
+    const reserved = reservedStoragePaths.get(basename(key));
+    if (reserved) {
+      const requested = physicalStorageDirectory(dirname(target));
+      const standard = physicalStorageDirectory(storageDirectory);
+      if (requested.key === standard.key ||
+          (requested.identity && standard.identity && sameStorageIdentity(requested.identity, standard.identity))) {
+        return reserved;
       }
     }
-    if (reserved) return reserved;
-    if (!leaf?.isSymbolicLink()) return undefined;
-    target = resolve(dirname(target), readlinkSync(target));
+
+    // An existing hard link can name a reserved file from a custom directory.
+    // Use the canonical destination so a legacy alias cannot skip its fence.
+    if (leaf?.isFile() && leaf.nlink > 1n) {
+      for (const entry of reservedStoragePaths.values()) {
+        const file = statSync(entry.path, { throwIfNoEntry: false, bigint: true });
+        if (file?.isFile() && sameStorageIdentity(leaf, file)) return entry;
+      }
+    }
+    return undefined;
   }
 }
 

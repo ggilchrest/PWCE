@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, writeFile, rm, lstat, readdir, link, chmod, symlink } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, writeFile, rm, lstat, readdir, link, chmod, symlink, rename } from 'node:fs/promises';
 import { dirname, join, relative, sep, toNamespacedPath } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -418,4 +418,77 @@ test('Studio recognises Windows namespace, case, separators and trailing aliases
   assert.equal((await readFile(join(custom, 'state.json'))).subarray(0,16).toString(), 'SQLite format 3\0');
   assert.ok(JSON.parse(await readFile(join(custom, 'state.sqlite'), 'utf8')));
   assert.deepEqual(await storedBytes(folder), initial);
+});
+
+
+test('Studio resolves physical paths when its own default storage directory is a link', async t => {
+  const service = { siteRefs: ['site.synthetic'], siteRef: 'site.synthetic', entityId: 'light.synthetic' };
+  for (const initial of ['json', 'sqlite']) {
+    const { root, folder, start } = await studioStartupFixture(t);
+    const physical = join(root, 'physical-storage');
+    await rename(folder, physical);
+    await symlink(physical, folder, 'junction');
+    const legacy = join(physical, 'state.json');
+    const sqlite = join(physical, 'state.sqlite');
+    const state = emptyState();
+    state.sites['site.synthetic.retained'] = { siteRef: 'site.synthetic.retained' };
+    if (initial === 'json') await writeFile(legacy, JSON.stringify(state));
+    else {
+      const store = new SQLiteStateStore({ path: sqlite, state });
+      await store.close();
+    }
+    const before = await storedBytes(physical);
+    if (initial === 'json') {
+      await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'sqlite', PWCE_STATE_PATH: sqlite }, service }), migrationRequired);
+      await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: sqlite }, service }), reservedMismatch);
+    } else {
+      await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: legacy }, service }), offlineRollback);
+      await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'sqlite', PWCE_STATE_PATH: legacy }, service }), reservedMismatch);
+    }
+    assert.deepEqual(await storedBytes(physical), before);
+    const studio = await start({ env: {
+      PWCE_STORAGE_BACKEND: initial, PWCE_STATE_PATH: initial === 'json' ? legacy : sqlite
+    }, service });
+    try { assert.ok((await studio.store.load()).sites['site.synthetic.retained']); }
+    finally { await closeUnboundStudio(studio); }
+    if (initial === 'json' && process.platform !== 'win32') {
+      const nested = join(physical, 'nested');
+      const logicalAlias = join(root, 'logical-alias');
+      await mkdir(nested);
+      await symlink(nested, logicalAlias, 'dir');
+      await symlink('../state.sqlite', join(nested, 'file-alias'));
+      await assert.rejects(start({
+        env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: join(logicalAlias, 'file-alias') }, service
+      }), reservedMismatch);
+      assert.equal((await lstat(join(nested, 'file-alias'))).isSymbolicLink(), true);
+      await assert.rejects(lstat(sqlite), { code: 'ENOENT' });
+    }
+  }
+});
+
+test('Studio recognizes an existing file alias of the reserved JSON source before opening', async t => {
+  const { root, folder, start, legacy } = await studioStartupFixture(t);
+  const state = emptyState();
+  state.sites['site.synthetic.retained'] = { siteRef: 'site.synthetic.retained' };
+  await writeFile(legacy, JSON.stringify(state));
+  const alias = join(root, 'custom-filename');
+  await link(legacy, alias);
+  const before = await storedBytes(folder);
+  await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'sqlite', PWCE_STATE_PATH: alias } }), reservedMismatch);
+  assert.deepEqual(await storedBytes(folder), before);
+  await writeFile(legacy + '.sqlite-migrated.json', '{}');
+  await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: alias } }), /state_json_already_migrated/);
+  assert.deepEqual(await readFile(alias), before[0][1]);
+});
+
+test('Studio refuses an unverifiable reserved-name parent without affecting distinct custom paths', async t => {
+  const { root, folder, start } = await studioStartupFixture(t);
+  const custom = join(root, 'custom');
+  await rename(folder, custom);
+  await symlink(join(root, 'missing-parent'), folder, 'junction');
+  await assert.rejects(start({ env: { PWCE_STATE_PATH: join(custom, 'state.sqlite') } }), { code: 'storage_path_identity_unavailable' });
+  assert.deepEqual(await readdir(custom), []);
+  const studio = await start({ env: { PWCE_STATE_PATH: join(custom, 'world.db') } });
+  await closeUnboundStudio(studio);
+  assert.equal((await readFile(join(custom, 'world.db'))).subarray(0, 16).toString(), 'SQLite format 3\0');
 });
