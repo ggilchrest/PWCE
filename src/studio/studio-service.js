@@ -1,3 +1,4 @@
+import { writeState } from '../runtime/storage-operations.js';
 import { HomeAssistantAdapter } from "../adapters/home-assistant-adapter.js";
 import { HomeAssistantActionTarget } from "../actions/home-assistant-target.js";
 import { ActionService } from "../actions/action-service.js";
@@ -29,7 +30,7 @@ export async function createStudioService({ store, env = process.env, fetchImpl 
   const { initialMs: reconnectInitialMs, maxMs: reconnectMaxMs, maxAttempts: reconnectMaxAttempts } = readReconnectConfig(env);
   const { requestTimeoutMs, websocketTimeoutMs } = readHomeAssistantTimeoutConfig(env);
   const setSourceHealth = async (targetSourceRef, { status, reason, lastEventTime = null }) => {
-    await store.transaction((state) => { const source = state.sources[targetSourceRef]; if (source) Object.assign(source, { status, lastStatusReason: reason, lastEventTime: lastEventTime ?? source.lastEventTime, statusChangedAt: new Date().toISOString(), revision: (source.revision ?? 0) + 1 }); });
+    await writeState(store, (state) => { const source = state.sources[targetSourceRef]; if (source) Object.assign(source, { status, lastStatusReason: reason, lastEventTime: lastEventTime ?? source.lastEventTime, statusChangedAt: new Date().toISOString(), revision: (source.revision ?? 0) + 1 }); });
   };
   if (config) {
     adapter = new HomeAssistantAdapter({

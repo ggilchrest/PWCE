@@ -1,12 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { StateStore } from "../src/runtime/state-store.js";
+import { legacyStateStore as store } from "./helpers/legacy-state-store.js";
 import { createGatewayHttpBinding } from "../src/http/gateway-server.js";
 import { FixtureExternalAgent } from "../src/agent/fixture-external-agent.js";
-
-function store() {
-  return new StateStore({ state: { schemaVersion: 1, worldRef: "world.personal.v1", revision: 0, sites: {}, sources: {}, entities: {}, observations: [], idempotencyKeys: {}, projections: {}, actions: {}, approvals: {}, audit: [] } });
-}
 
 async function invoke(binding, { pathname, method = "GET", authorization, payload, contentLength } = {}) {
   let status; let responseHeaders; let value; const chunks = [];

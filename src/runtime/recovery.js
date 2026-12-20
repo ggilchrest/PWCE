@@ -1,13 +1,22 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { canonicalize } from "../contract-foundation/canonical-json.js";
 import { migrateState } from "./state-store.js";
+import { restoreSQLiteState } from './sqlite-restore.js';
+import { validateMigrationState } from './sqlite-migration.js';
+
+import { canonicalStateDigest, streamBackup } from './backup-stream.js';
 
 const BACKUP_FORMAT = "pwce-state-backup.v1";
 
-function digest(state) {
-  return createHash("sha256").update(canonicalize(state)).digest("hex");
+// Keep the exact source-byte digest for the durable restore receipt, but do
+// not retain the input Buffer across validation, import and publication.
+async function readBackup(path, hashSource) {
+  const bytes = await readFile(path);
+  return {
+    backup: JSON.parse(bytes.toString("utf8")),
+    backupSha256: hashSource ? createHash("sha256").update(bytes).digest("hex") : undefined
+  };
 }
 
 async function writeAtomic(path, value) {
@@ -17,22 +26,23 @@ async function writeAtomic(path, value) {
   await rename(temporaryPath, path);
 }
 
-export async function createStateBackup(store, destination, { now = () => new Date() } = {}) {
+export async function createStateBackup(store, destination, { now = () => new Date(), signal, defaultDestination } = {}) {
   if (!store || typeof store.load !== "function") throw new Error("backup requires a state store");
   if (typeof destination !== "string" || !destination) throw new Error("backup destination is required");
-  const state = await store.load();
-  const backup = { format: BACKUP_FORMAT, capturedAt: now().toISOString(), schemaVersion: state.schemaVersion, state, integrity: { schemeId: "sha256-jcs-v1", value: digest(state) } };
-  await writeAtomic(destination, backup);
-  return { format: backup.format, capturedAt: backup.capturedAt, schemaVersion: backup.schemaVersion, integrity: backup.integrity };
+  return streamBackup(store, destination, BACKUP_FORMAT, now, { signal, defaultDestination });
 }
 
-export async function restoreStateBackup(destination, backupPath) {
+export async function restoreStateBackup(destination, backupPath, { backend = 'json', onPhase } = {}) {
   if (typeof destination !== "string" || !destination || typeof backupPath !== "string" || !backupPath) throw new Error("restore destination and backup path are required");
-  const backup = JSON.parse(await readFile(backupPath, "utf8"));
+  const { backup, backupSha256 } = await readBackup(backupPath, backend === 'sqlite');
   if (backup?.format !== BACKUP_FORMAT || !backup.state || backup.integrity?.schemeId !== "sha256-jcs-v1") throw new Error("unsupported or malformed state backup");
   const state = migrateState(backup.state);
-  if (backup.integrity.value !== digest(state)) throw new Error("state backup integrity check failed");
-  await writeAtomic(destination, state);
+  if (backup.integrity.value !== await canonicalStateDigest(state)) throw new Error("state backup integrity check failed");
+  if (backend === 'sqlite') {
+    validateMigrationState(state);
+    await restoreSQLiteState(destination, state, { backupSha256, stateSha256: backup.integrity.value, onPhase, ownedParsedState: true });
+  } else if (backend === 'json') await writeAtomic(destination, state);
+  else throw new Error('unsupported restore backend');
   return { format: backup.format, capturedAt: backup.capturedAt, schemaVersion: state.schemaVersion, integrity: backup.integrity };
 }
 

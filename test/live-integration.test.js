@@ -1,13 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { StateStore } from "../src/runtime/state-store.js";
+import { legacyStateStore as stateStore } from "./helpers/legacy-state-store.js";
 import { HomeAssistantRuntime } from "../src/runtime/home-assistant-runtime.js";
 import { homeAssistantConfigFromEnv, resolveSecretReference } from "../src/config/home-assistant-config.js";
 import { HomeAssistantActionTarget } from "../src/actions/home-assistant-target.js";
-
-function stateStore() {
-  return new StateStore({ state: { schemaVersion: 1, worldRef: "world.personal.v1", revision: 0, sites: {}, sources: {}, entities: {}, observations: [], idempotencyKeys: {}, projections: {}, actions: {}, approvals: {}, audit: [] } });
-}
 
 test("loads Home Assistant configuration from references without storing token values", () => {
   const env = { PWCE_HA_URL_HOME_ONE: "http://ha.local:8123", PWCE_HA_TOKEN_REF_HOME_ONE: "env://PWCE_HA_TOKEN_HOME_ONE", PWCE_HA_TOKEN_HOME_ONE: "secret-value" };

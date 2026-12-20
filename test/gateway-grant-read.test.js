@@ -16,9 +16,9 @@ async function fixture(t){
  const read=(extra={})=>gateway.requestAuthenticated({token,...scope,operation:'authority.getGrants',authorityContextRef:authority.authorityContextRef,worldRef:'world.personal.v1',executionEnvironmentRef:'test',deadline:new Date(now+30000).toISOString(),...extra});
  await gateway.requestAuthenticated({token,...scope,operation:'health.get',authorityContextRef:authority.authorityContextRef});
  const hold=()=>{
-  const original=store.load.bind(store);let entered,release,armed=true;
+  const method=store.read?'read':'load',original=store[method].bind(store);let entered,release,armed=true;
   const waiting=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
-  store.load=async()=>{const state=await original();if(armed&&state.audit.at(-1)?.operation==='authority.getGrants'){armed=false;entered();await gate;}return state;};
+  store[method]=async(...args)=>{const state=await original(...args),audit=method==='read'?(await store.load()).audit:state.audit;if(armed&&audit.at(-1)?.operation==='authority.getGrants'){armed=false;entered();await gate;}return state;};
   t.after(release);return {waiting,release};
  };
  return {store,actions,gateway,grant,principal,scope,read,hold,advance:ms=>{now+=ms;},reissue:sites=>{authority=issue(sites);}};

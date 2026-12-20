@@ -1,3 +1,4 @@
+import { readState, writeState } from '../runtime/storage-operations.js';
 import {createHash} from 'node:crypto';
 
 const reference = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(value);
@@ -57,8 +58,17 @@ export class RecordingPolicyService {
   // Trusted local composition seam, never exposed as an Agent Gateway or Studio
   // activation operation. Source/permission changes synchronously invalidate the
   // host; ordinary observations and audit appends do not restart cameras.
-  async runtimeSnapshot() { return runtimeSnapshot(await this.store.load()); }
+  async runtimeSnapshot() { return runtimeSnapshot(await readState(this.store, ['incidentRecordingPolicies', 'sites', 'sources'])); }
   subscribeRuntime(listener) {
+    if (this.store.subscribeCommits && this.store.readNow) {
+      const snapshot = () => runtimeSnapshot(this.store.readNow({ fields: ['incidentRecordingPolicies','sites','sources'] }));
+      let previous;
+      try { previous = JSON.stringify(snapshot()); } catch { previous = null; }
+      return this.store.subscribeCommits(commit => {
+        if (!commit.changedFields.some(field => ['incidentRecordingPolicies','sites','sources'].includes(field))) return;
+        try { const current = snapshot(), encoded = JSON.stringify(current); if (encoded !== previous) { previous = encoded; listener(current); } } catch { previous = null; listener(null); }
+      });
+    }
     return this.store.subscribe((next, _result, previous) => {
       try {
         const current = runtimeSnapshot(next);
@@ -68,7 +78,7 @@ export class RecordingPolicyService {
   }
   async list({siteRef, currentAuthority}) {
     authority(currentAuthority, siteRef);
-    const state = await this.store.load(); authority(currentAuthority, siteRef);
+    const state = await readState(this.store, ['incidentRecordingPolicies', 'sources']); authority(currentAuthority, siteRef);
     return structuredClone(policies(state).filter(record => record.siteRef === siteRef));
   }
   async save({input, currentAuthority}) {
@@ -86,7 +96,7 @@ export class RecordingPolicyService {
   async #change({siteRef, zoneRef, expectedRevision, currentAuthority, operation, update}) {
     if (!reference(siteRef) || !reference(zoneRef) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw fail('recording_policy_invalid');
     authority(currentAuthority, siteRef);
-    const {result} = await this.store.transaction(state => {
+    const {result} = await writeState(this.store, state => {
       const context = authority(currentAuthority, siteRef), records = policies(state);
       const index = records.findIndex(record => record.siteRef === siteRef && record.zoneRef === zoneRef), current = records[index];
       if ((current?.revision ?? 0) !== expectedRevision) throw fail('recording_policy_revision_conflict', 409);

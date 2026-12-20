@@ -1,3 +1,4 @@
+import { readState, writeState } from '../runtime/storage-operations.js';
 import { createHash, randomUUID } from "node:crypto";
 import { capabilityFor, capabilitySnapshot } from "./capability-catalog.js";
 import { actionFingerprint } from "./approval-service.js";
@@ -113,14 +114,14 @@ export class ActionService {
   }
 
   async getInvocation(actionRef) {
-    const state = await this.#store.load();
+    const state = await readState(this.#store, [], { actions: [actionRef] });
     return verifyReconciliations(state.actions[actionRef]) ?? null;
   }
 
   /** Read original custody only; no preview, target check or effect retry. */
   async findAdmission(idempotencyKey) {
     if (typeof idempotencyKey !== 'string' || idempotencyKey.length < 1 || idempotencyKey.length > 128) throw recoveryError('invalid_request');
-    const state = await this.#store.load();
+    const state = this.#store.actionsByRequest ? { actions: Object.fromEntries((await this.#store.actionsByRequest(idempotencyKey)).map(a => [a.actionRef, a])) } : await readState(this.#store, ['actions']);
     const matches = Object.values(state.actions).filter(action => action.idempotencyKey === idempotencyKey);
     if (matches.length > 1) throw recoveryError('admission_evidence_invalid');
     return matches.length ? structuredClone(matches[0]) : null;
@@ -195,8 +196,8 @@ export class ActionService {
     if (this.#grants.get(request.principalRef)?.revision !== grantRevision) return { decision: { outcome: "denied", rationaleCodes: ["grant_changed_during_authorization"] }, action: null };
     assertCurrent();
     const fingerprint = actionFingerprint(request);
-    const replay = state => {
-      const existing = Object.values(state.actions).find(action => action.idempotencyKey === request.idempotencyKey);
+    const replay = (state, tx) => {
+      const existing = tx ? tx.actionsByRequest(request.idempotencyKey)[0] : Object.values(state.actions).find(action => action.idempotencyKey === request.idempotencyKey);
       if (!existing) return null;
       verifyReconciliations(existing);
       if (existing.requestFingerprint !== fingerprint) throw recoveryError('idempotency_conflict');
@@ -204,16 +205,17 @@ export class ActionService {
     };
     // A retry reads the original result; changed device state cannot turn it
     // into a new admission or another target call.
-    const prior = replay(await this.#store.load());
+    const priorRecords = this.#store.actionsByRequest ? { actions: Object.fromEntries((await this.#store.actionsByRequest(request.idempotencyKey)).map(a => [a.actionRef, a])) } : await readState(this.#store, ['actions']);
+    const prior = replay(priorRecords);
     assertCurrent();
     if (prior) return { decision, ...prior };
     const precondition = await this.#checkPreconditions(request, 'admission');
     assertCurrent();
-    const result = await this.#store.transaction((state) => {
+    const result = await writeState(this.#store, (state, tx) => {
       assertCurrent();
       if (request.deadline && new Date(request.deadline) <= this.#clock()) return { action: null, decision: { outcome: "denied", rationaleCodes: ["deadline_exceeded"] } };
       if (this.#grants.get(request.principalRef)?.revision !== grantRevision) return { action: null, decision: { outcome: "denied", rationaleCodes: ["grant_changed_during_authorization"] } };
-      const prior = replay(state);
+      const prior = replay(state, tx);
       if (prior) return prior;
       if (precondition && !precondition.result.allowed) return { decision: { outcome: 'denied', rationaleCodes: [precondition.result.reasonCode] }, action: null };
       const action = {
@@ -282,7 +284,7 @@ export class ActionService {
   async #dispatch(actionRef, assertCurrent, assertSnapshot) {
     // Persist the attempted boundary before calling the target. A second owner
     // or restored process sees uncertainty, never permission to try again.
-    const claimed = await this.#store.transaction((state) => {
+    const claimed = await writeState(this.#store, (state) => {
       const action = state.actions[actionRef];
       if (!action) throw new Error("action not found");
       verifyReconciliations(action);
@@ -315,7 +317,7 @@ export class ActionService {
     if (precondition) {
       // Save the fresh check before the effect boundary, so interruption cannot
       // leave a sent action with only its earlier admission observation.
-      await this.#store.transaction(state => {
+      await writeState(this.#store, state => {
         const current = state.actions[actionRef];
         if (!current || current.attemptRef !== action.attemptRef) throw recoveryError('action_attempt_changed');
         verifyReconciliations(current);
@@ -330,7 +332,7 @@ export class ActionService {
       targetResult = await this.#invokeTarget(action);
     }
     targetResult = normalizeTargetResult(targetResult);
-    const updated = await this.#store.transaction((next) => {
+    const updated = await writeState(this.#store, (next) => {
       const current = next.actions[actionRef];
       if (!current || current.attemptRef !== action.attemptRef) throw new Error("action attempt changed before result persistence");
       // Preserve the actual dispatch reply even when a newer read has already
@@ -376,7 +378,7 @@ export class ActionService {
     const check = () => { assertCurrent(); if (signal?.aborted) throw recoveryError('reconciliation_cancelled'); };
     check();
     if (remainingMs <= 0) throw recoveryError('reconciliation_deadline_exceeded');
-    const state = await this.#store.load(); check();
+    const state = await readState(this.#store, [], { actions: [actionRef] }); check();
     if (performance.now() - started >= remainingMs || this.#clock().valueOf() >= Date.parse(deadlineAt)) throw recoveryError('reconciliation_deadline_exceeded');
     const action = state.actions[actionRef];
     if (!action) throw recoveryError('action_not_found');
@@ -398,7 +400,7 @@ export class ActionService {
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); controller.abort(); }
     check();
     const completedAt = this.#clock().toISOString();
-    const updated = await this.#store.transaction(next => {
+    const updated = await writeState(this.#store, next => {
       check();
       const current = next.actions[actionRef];
       if (!current || current.attemptRef !== action.attemptRef || current.requestFingerprint !== action.requestFingerprint ||

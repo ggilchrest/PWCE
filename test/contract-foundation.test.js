@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { loadFoundation, integrityValue, profile } from "../src/contract-foundation/contract-foundation.js";
+import { loadFoundation, profile } from "../src/contract-foundation/contract-foundation.js";
 import { validateEnvelope } from "../src/contract-foundation/envelope-validator.js";
+import { vectorFailures } from "../src/contract-foundation/vector-failures.js";
 
 test("pins the first implementation tier to the active Personal V1 profile", () => {
   assert.equal(profile.firstTier, "PV1-T0");
@@ -10,10 +11,7 @@ test("pins the first implementation tier to the active Personal V1 profile", () 
 
 test("all supplied contract vectors match their declared envelope and integrity outcomes", async () => {
   const { fixtureSet } = await loadFoundation();
-  for (const vector of fixtureSet.vectors) {
-    assert.equal(validateEnvelope(vector.record).length === 0, vector.expectedEnvelopeValid, vector.id);
-    assert.equal(vector.expectedIntegrityValid, integrityValue(vector.record) === vector.record.integrity.value, vector.id);
-  }
+  assert.deepEqual(vectorFailures(fixtureSet.vectors), []);
 });
 
 test("rejects an envelope that has both World and platform scope", async () => {

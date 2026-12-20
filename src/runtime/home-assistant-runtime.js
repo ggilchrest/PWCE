@@ -1,3 +1,4 @@
+import { writeState } from './storage-operations.js';
 import { ingestObservation } from "../domain/observation-service.js";
 import { registerSite, registerSource } from "../domain/identity.js";
 
@@ -13,7 +14,7 @@ export class HomeAssistantRuntime {
   }
 
   async ensureRegistration() {
-    await this.#store.transaction((state) => {
+    await writeState(this.#store, (state) => {
       if (!state.sites[this.#config.siteRef]) registerSite(state, { siteRef: this.#config.siteRef, name: this.#config.siteRef, adapterKind: "home_assistant" });
       if (!state.sources[this.#config.sourceRef]) registerSource(state, { sourceRef: this.#config.sourceRef, siteRef: this.#config.siteRef, name: this.#config.sourceRef, sourceKind: "home_assistant" });
     });

@@ -1,12 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { StateStore } from "../src/runtime/state-store.js";
+import { legacyStateStore as store } from "./helpers/legacy-state-store.js";
 import { HomeAssistantAdapter } from "../src/adapters/home-assistant-adapter.js";
 import { ApprovalService } from "../src/actions/approval-service.js";
-
-function store() {
-  return new StateStore({ state: { schemaVersion: 1, worldRef: "world.personal.v1", revision: 0, sites: {}, sources: {}, entities: {}, observations: [], idempotencyKeys: {}, projections: {}, actions: {}, approvals: {}, audit: [] } });
-}
 
 test("Home Assistant adapter uses a secret reference and bearer REST boundary", async () => {
   const calls = [];

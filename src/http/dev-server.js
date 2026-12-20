@@ -1,4 +1,6 @@
 import { mkdir, readFile } from "node:fs/promises";
+import { existsSync } from 'node:fs';
+import { readState } from '../runtime/storage-operations.js';
 import { createServer } from "node:http";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,12 +63,16 @@ function requestFromPayload(payload, service) {
 }
 
 export async function listAuthorizedSites({ store, siteRefs }) {
-  const state = await store.load();
+  const state = await readState(store, ['sites','sources']);
   return siteRefs.map((siteRef) => ({ siteRef, name: state.sites[siteRef]?.name ?? siteRef, sources: Object.values(state.sources).filter((source) => source.siteRef === siteRef).map((source) => ({ sourceRef: source.sourceRef, status: source.status, lastStatusReason: source.lastStatusReason ?? null })) }));
 }
 
 export async function createStudioHttpServer({ env = process.env, store, service, incidents = null, incidentMediaPrincipals = [], recordingPolicySource = null, recordingRuntime = null } = {}) {
-  const effectiveStore = store ?? new StateStore({ path: env.PWCE_STATE_PATH ?? join(root, ".dev", "pwce", "state.json") });
+  const backend = env.PWCE_STORAGE_BACKEND ?? 'sqlite';
+  if (!store && !env.PWCE_STATE_PATH && existsSync(join(root,'.dev','pwce','state.json'))) throw new Error('Legacy state requires an explicit offline migration and PWCE_STATE_PATH selection');
+  if (!store && backend === 'json' && !env.PWCE_STATE_PATH) throw new Error('JSON rollback requires an explicit PWCE_STATE_PATH');
+  const effectiveStore = store ?? new StateStore({ backend, path: env.PWCE_STATE_PATH ?? join(root, ".dev", "pwce", "state.sqlite") });
+  try {
   const effectiveService = service ?? await createStudioService({ store: effectiveStore, env });
   const sessions = createStudioSessionRegistry();
   const studioAuth = createStudioAuthService({ store: effectiveStore });
@@ -140,6 +146,7 @@ export async function createStudioHttpServer({ env = process.env, store, service
           if (!fresh || fresh.principalRef !== studioContext.principalRef || (siteRef && !fresh.siteRefs.includes(siteRef))) throw Object.assign(new Error('Sign in again'), { code: 'authentication_required', statusCode: 401 });
           return fresh;
         };
+        const authorizedJson = (response, status, value) => { const fresh = requireCurrentReview(); if (studioContext.siteRefs.some(site => !fresh.siteRefs.includes(site))) throw Object.assign(new Error('Sign in again'), {code:'authentication_required',statusCode:401}); return json(response, status, value); };
         if (url.pathname === '/api/recording-policies') {
           if (!configuredStudioToken && !await studioAuth.hasAccount()) throw Object.assign(new Error('Configure local authentication before managing recording policies.'), {statusCode: 403, code: 'recording_policy_authentication_required'});
           const siteRef = url.searchParams.get('siteRef'); requireSite(siteRef);
@@ -147,13 +154,13 @@ export async function createStudioHttpServer({ env = process.env, store, service
           if (req.method === 'GET') {
             const policies = await recordingPolicies.list({siteRef, currentAuthority});
             const view = recordingRuntimeView(recordingRuntime, policies, siteRef); currentAuthority();
-            return json(res, 200, {policies, ...view});
+            return authorizedJson(res, 200, {policies, ...view});
           }
           if (req.method !== 'POST') throw Object.assign(new Error('Method not allowed.'), {statusCode: 405});
           requireJsonContentType(req); const body = await readJsonObjectBody(req, 8192);
           if (Object.keys(body).some(key => !['operation', 'input'].includes(key)) || body.input?.siteRef !== siteRef || !['save', 'permission'].includes(body.operation)) throw Object.assign(new Error('Invalid recording policy request.'), {statusCode: 422});
           const policy = body.operation === 'save' ? await recordingPolicies.save({input: body.input, currentAuthority}) : await recordingPolicies.setPermission({input: body.input, currentAuthority});
-          return json(res, 200, {policy, captureConnected: !!recordingRuntime});
+          return authorizedJson(res, 200, {policy, captureConnected: !!recordingRuntime});
         }
         if(incidentRoute){
           const audit={transport:'studio',authority:studioContext,siteRef:url.searchParams.get('siteRef')};
@@ -167,7 +174,7 @@ export async function createStudioHttpServer({ env = process.env, store, service
             requireSite(siteRef);current();
             if(req.method==='GET'&&url.pathname==='/api/incidents'){
               audit.operation='list';incidents.list([siteRef]);
-              await admit();current();return json(res,200,{...incidents.status(),incidents:incidents.list([siteRef])});
+              await admit();current();return authorizedJson(res,200,{...incidents.status(),incidents:incidents.list([siteRef])});
             }
             const match=/^\/api\/incidents\/(pwce%3Aincident%3A[a-f0-9-]+)\/(media|retry)$/i.exec(url.pathname);
             if(!match)throw fail('incident_not_found',404);
@@ -175,7 +182,7 @@ export async function createStudioHttpServer({ env = process.env, store, service
             if(!incidentMediaPrincipals.includes(studioContext.principalRef))throw fail('incident_media_permission_required',403);
             if(match[2]==='retry'&&req.method==='POST'){
               requireJsonContentType(req);const body=await readJsonObjectBody(req,1024);if(Object.keys(body).length)throw fail('invalid_request',422);
-              current();await admit();current();return json(res,200,incidents.retry(evidenceRef,[siteRef]));
+              current();await admit();current();return authorizedJson(res,200,incidents.retry(evidenceRef,[siteRef]));
             }
             if(match[2]==='media'&&req.method==='GET'){
               incidents.get(evidenceRef,[siteRef]);await admit();current();const media=incidents.media(evidenceRef,[siteRef]);
@@ -184,39 +191,39 @@ export async function createStudioHttpServer({ env = process.env, store, service
             throw fail('method_not_allowed',405);
           });
         }
-        if (req.method === "GET" && url.pathname === "/api/health") return json(res, 200, { ...(await getHealth(effectiveStore)), runtime: effectiveService.runtimeStatus() });
+        if (req.method === "GET" && url.pathname === "/api/health") return authorizedJson(res, 200, { ...(await getHealth(effectiveStore)), runtime: effectiveService.runtimeStatus() });
         if (req.method === "GET" && url.pathname === "/api/sites") {
-          return json(res, 200, { sites: await listAuthorizedSites({ store: effectiveStore, siteRefs: studioContext.siteRefs }) });
+          return authorizedJson(res, 200, { sites: await listAuthorizedSites({ store: effectiveStore, siteRefs: studioContext.siteRefs }) });
         }
-        if (req.method === "GET" && url.pathname === "/api/capabilities") return json(res, 200, effectiveService.actionService?.snapshot() ?? { version: "1.0.0", capabilities: [] });
-        if (req.method === "GET" && url.pathname === "/api/agent") return json(res, 200, basicAgent.definition);
-        if (req.method === "POST" && url.pathname === "/api/agent/message") return json(res, 200, await basicAgent.answer(await readJsonObjectBody(req)));
-        if (req.method === "GET" && url.pathname === "/api/context/current") { const siteRefs = (url.searchParams.get("siteRefs") ?? "").split(",").filter(Boolean); if (siteRefs.length > 1) { siteRefs.forEach(requireSite); return json(res, 200, await getCurrentAggregate(effectiveStore, { siteRefs, externalEntityId: url.searchParams.get("entityId") ?? effectiveService.entityId, property: url.searchParams.get("property") ?? "state" })); } const siteRef = url.searchParams.get("siteRef") ?? effectiveService.siteRef; requireSite(siteRef); return json(res, 200, await getCurrent(effectiveStore, { siteRef, externalEntityId: url.searchParams.get("entityId") ?? effectiveService.entityId, property: url.searchParams.get("property") ?? "state" })); }
-        if (req.method === "GET" && url.pathname === "/api/context/explain") { const siteRef = url.searchParams.get("siteRef") ?? effectiveService.siteRef; requireSite(siteRef); return json(res, 200, await explainCurrent(effectiveStore, { siteRef, externalEntityId: url.searchParams.get("entityId") ?? effectiveService.entityId, property: url.searchParams.get("property") ?? "state" })); }
-        if (req.method === "GET" && url.pathname === "/api/context/history") { const siteRef = url.searchParams.get("siteRef") ?? effectiveService.siteRef; requireSite(siteRef); const limitText = url.searchParams.get("limit"); const limit = limitText === null ? undefined : Number(limitText); const history = await queryHistory(effectiveStore, { siteRef, externalEntityId: url.searchParams.get("entityId") ?? effectiveService.entityId, property: url.searchParams.get("property") ?? "state", limit, cursor: url.searchParams.get("cursor") ?? undefined }); return json(res, 200, history); }
+        if (req.method === "GET" && url.pathname === "/api/capabilities") return authorizedJson(res, 200, effectiveService.actionService?.snapshot() ?? { version: "1.0.0", capabilities: [] });
+        if (req.method === "GET" && url.pathname === "/api/agent") return authorizedJson(res, 200, basicAgent.definition);
+        if (req.method === "POST" && url.pathname === "/api/agent/message") return authorizedJson(res, 200, await basicAgent.answer(await readJsonObjectBody(req)));
+        if (req.method === "GET" && url.pathname === "/api/context/current") { const siteRefs = (url.searchParams.get("siteRefs") ?? "").split(",").filter(Boolean); if (siteRefs.length > 1) { siteRefs.forEach(requireSite); return authorizedJson(res, 200, await getCurrentAggregate(effectiveStore, { siteRefs, externalEntityId: url.searchParams.get("entityId") ?? effectiveService.entityId, property: url.searchParams.get("property") ?? "state" })); } const siteRef = url.searchParams.get("siteRef") ?? effectiveService.siteRef; requireSite(siteRef); return authorizedJson(res, 200, await getCurrent(effectiveStore, { siteRef, externalEntityId: url.searchParams.get("entityId") ?? effectiveService.entityId, property: url.searchParams.get("property") ?? "state" })); }
+        if (req.method === "GET" && url.pathname === "/api/context/explain") { const siteRef = url.searchParams.get("siteRef") ?? effectiveService.siteRef; requireSite(siteRef); return authorizedJson(res, 200, await explainCurrent(effectiveStore, { siteRef, externalEntityId: url.searchParams.get("entityId") ?? effectiveService.entityId, property: url.searchParams.get("property") ?? "state" })); }
+        if (req.method === "GET" && url.pathname === "/api/context/history") { const siteRef = url.searchParams.get("siteRef") ?? effectiveService.siteRef; requireSite(siteRef); const limitText = url.searchParams.get("limit"); const limit = limitText === null ? undefined : Number(limitText); const history = await queryHistory(effectiveStore, { siteRef, externalEntityId: url.searchParams.get("entityId") ?? effectiveService.entityId, property: url.searchParams.get("property") ?? "state", limit, cursor: url.searchParams.get("cursor") ?? undefined }); return authorizedJson(res, 200, history); }
         if (req.method === "POST" && url.pathname === "/api/actions/preview") {
-          if (!effectiveService.actionService) return json(res, 503, errorPayload("home_assistant_not_configured", "configuration_unavailable"));
-          const request = requestFromPayload(await readJsonObjectBody(req), effectiveService); requireSite(request.siteRef); return json(res, 200, effectiveService.actionService.preview(request));
+          if (!effectiveService.actionService) return authorizedJson(res, 503, errorPayload("home_assistant_not_configured", "configuration_unavailable"));
+          const request = requestFromPayload(await readJsonObjectBody(req), effectiveService); requireSite(request.siteRef); return authorizedJson(res, 200, effectiveService.actionService.preview(request));
         }
         if (req.method === "POST" && url.pathname === "/api/approvals") {
           const request = requestFromPayload(await readJsonObjectBody(req), effectiveService);
           requireSite(request.siteRef);
-          return json(res, 201, await effectiveService.approvalService.request({ request, requestedBy: "principal.studio" }));
+          return authorizedJson(res, 201, await effectiveService.approvalService.request({ request, requestedBy: "principal.studio", assertCurrent: () => requireCurrentReview(request.siteRef) }));
         }
         if (req.method === 'GET' && url.pathname === '/api/approvals') {
-          if ([...url.searchParams.keys()].some(key => !['siteRef','limit','cursor'].includes(key) || url.searchParams.getAll(key).length !== 1)) return json(res, 422, errorPayload('Invalid approval query', 'invalid_request'));
+          if ([...url.searchParams.keys()].some(key => !['siteRef','limit','cursor'].includes(key) || url.searchParams.getAll(key).length !== 1)) return authorizedJson(res, 422, errorPayload('Invalid approval query', 'invalid_request'));
           const siteRef = url.searchParams.get('siteRef'); if (siteRef) requireSite(siteRef);
           const result = await effectiveService.approvalService.listGateway({ siteRefs: siteRef ? [siteRef] : studioContext.siteRefs, limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : 20, after: url.searchParams.get('cursor') });
           requireCurrentReview(siteRef);
-          return json(res, 200, result);
+          return authorizedJson(res, 200, result);
         }
         const approvalMatch = url.pathname.match(/^\/api\/approvals\/([^/]+)\/approve$/);
         if (req.method === 'POST' && approvalMatch) {
-          const state = await effectiveStore.load(), approval = state.approvals[approvalMatch[1]];
-          if (!approval) return json(res, 404, errorPayload('approval_not_found', 'not_found')); if (approval.siteRef) requireSite(approval.siteRef);
-          if (!approval.gatewayReview) return json(res, 200, await effectiveService.approvalService.approve({ approvalRef: approvalMatch[1], approvedBy: studioContext.principalRef }));
+          const state = await readState(effectiveStore, [], { approvals: [approvalMatch[1]] }), approval = state.approvals[approvalMatch[1]];
+          if (!approval) return authorizedJson(res, 404, errorPayload('approval_not_found', 'not_found')); if (approval.siteRef) requireSite(approval.siteRef);
+          if (!approval.gatewayReview) return authorizedJson(res, 200, await effectiveService.approvalService.approve({ approvalRef: approvalMatch[1], approvedBy: studioContext.principalRef, assertCurrent: () => requireCurrentReview(approval.siteRef) }));
           const body = await readJsonObjectBody(req);
-          if (Object.keys(body).some(key => key !== 'confirmationDigest') || typeof body.confirmationDigest !== 'string') return json(res, 422, errorPayload('Review the current request first', 'invalid_request'));
+          if (Object.keys(body).some(key => key !== 'confirmationDigest') || typeof body.confirmationDigest !== 'string') return authorizedJson(res, 422, errorPayload('Review the current request first', 'invalid_request'));
           const assertCurrent = () => {
             const fresh = getStudioContext({ authorization: req.headers.authorization, cookie: cookies.pwce_studio_session, configuredToken: configuredStudioToken, sessions, siteRefs: effectiveService.siteRefs });
             if (!fresh || fresh.principalRef !== studioContext.principalRef || fresh.authenticatedAt !== studioContext.authenticatedAt ||
@@ -224,34 +231,34 @@ export async function createStudioHttpServer({ env = process.env, store, service
             gatewayBinding.gateway.assertApprovalSnapshot(approval.gatewaySnapshot);
           };
           assertCurrent();
-          return json(res, 200, await effectiveService.approvalService.approve({ approvalRef: approvalMatch[1], approvedBy: studioContext.principalRef,
+          return authorizedJson(res, 200, await effectiveService.approvalService.approve({ approvalRef: approvalMatch[1], approvedBy: studioContext.principalRef,
             confirmationDigest: body.confirmationDigest, humanProof: { principalRef: studioContext.principalRef, authenticationMethod: studioContext.authenticationMethod, authenticatedAt: studioContext.authenticatedAt, verifiedAt: new Date().toISOString() }, assertCurrent }));
         }
         const approvalStatusMatch = url.pathname.match(/^\/api\/approvals\/([^/]+)$/);
         if (req.method === 'GET' && approvalStatusMatch) {
-          const state = await effectiveStore.load(), stored = state.approvals[approvalStatusMatch[1]];
-          if (!stored) return json(res, 404, errorPayload('approval_not_found', 'not_found')); if (stored.siteRef) requireSite(stored.siteRef);
+          const state = await readState(effectiveStore, [], { approvals: [approvalStatusMatch[1]] }), stored = state.approvals[approvalStatusMatch[1]];
+          if (!stored) return authorizedJson(res, 404, errorPayload('approval_not_found', 'not_found')); if (stored.siteRef) requireSite(stored.siteRef);
           const approval = await effectiveService.approvalService.get({ approvalRef: approvalStatusMatch[1] }); requireCurrentReview(stored.siteRef);
-          return json(res, 200, approval);
+          return authorizedJson(res, 200, approval);
         }
         if (req.method === "POST" && url.pathname === "/api/actions/dispatch") {
-          if (!effectiveService.actionService) return json(res, 503, errorPayload("home_assistant_not_configured", "configuration_unavailable"));
+          if (!effectiveService.actionService) return authorizedJson(res, 503, errorPayload("home_assistant_not_configured", "configuration_unavailable"));
           const request = requestFromPayload(await readJsonObjectBody(req), effectiveService);
           requireSite(request.siteRef);
-          const admitted = await effectiveService.actionService.authorizeDispatch(request);
-          if (!admitted.action) return json(res, 403, admitted);
-          const result = await effectiveService.actionService.dispatch(admitted.action.actionRef);
-          return json(res, 202, { decision: admitted.decision, action: result });
+          const admitted = await effectiveService.actionService.authorizeDispatch(request, { assertCurrent: () => requireCurrentReview(request.siteRef) });
+          if (!admitted.action) return authorizedJson(res, 403, admitted);
+          const result = await effectiveService.actionService.dispatch(admitted.action.actionRef, { assertCurrent: () => requireCurrentReview(request.siteRef) });
+          return authorizedJson(res, 202, { decision: admitted.decision, action: result });
         }
         const actionMatch = url.pathname.match(/^\/api\/actions\/([^/]+)$/);
         if (req.method === "GET" && actionMatch) {
-          const state = await effectiveStore.load();
+          const state = await readState(effectiveStore, [], { actions: [actionMatch[1]] });
           const action = state.actions[actionMatch[1]]; if (action) requireSite(action.siteRef);
-          return action ? json(res, 200, action) : json(res, 404, errorPayload("action_not_found", "not_found"));
+          return action ? authorizedJson(res, 200, action) : authorizedJson(res, 404, errorPayload("action_not_found", "not_found"));
         }
         const evidenceMatch = url.pathname.match(/^\/api\/evidence\/([^/]+)$/);
-        if (req.method === "GET" && evidenceMatch) { const state = await effectiveStore.load(); const evidence = state.observations.find((candidate) => candidate.recordId === evidenceMatch[1]); if (!evidence) return json(res, 404, errorPayload("evidence_not_found", "not_found")); requireSite(evidence.payload.siteRef); return json(res, 200, { status: "known", evidence }); }
-        return json(res, 404, errorPayload("route_not_found", "not_found"));
+        if (req.method === "GET" && evidenceMatch) { const evidence = effectiveStore.observation ? await effectiveStore.observation(evidenceMatch[1]) : (await effectiveStore.load()).observations.find(candidate => candidate.recordId === evidenceMatch[1]); if (!evidence) return authorizedJson(res, 404, errorPayload("evidence_not_found", "not_found")); requireSite(evidence.payload.siteRef); return authorizedJson(res, 200, { status: "known", evidence }); }
+        return authorizedJson(res, 404, errorPayload("route_not_found", "not_found"));
       }
       const requested = url.pathname === "/" ? "/index.html" : url.pathname;
       const file = resolve(studioRoot, `.${requested}`);
@@ -263,9 +270,10 @@ export async function createStudioHttpServer({ env = process.env, store, service
       json(res, error.statusCode ?? (/not found/i.test(error.message) ? 404 : 400), errorPayload(error.message, error.code ?? "request_failed"));
     }
   });
-  server.on("close", () => effectiveService.stop?.());
+  server.on("close", () => { effectiveService.stop?.(); if (!store) void effectiveStore.close?.(); });
   server.on("close", () => gatewayBinding.gateway.close?.());
   return { server, store: effectiveStore, service: effectiveService };
+  } catch (error) { if (!store) await effectiveStore.close?.(); throw error; }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

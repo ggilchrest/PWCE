@@ -6,7 +6,7 @@ import {admissionRecoveryContracts} from '../gateway/admission-recovery-contract
 import { admissionContracts, admissionSchema } from '../actions/admission-contracts.js';
 import { admissionEvidence } from '../actions/admission-evidence.js';
 import { invocationContracts, invocationSchema } from '../actions/invocation-contracts.js';
-import { timingSafeEqual } from "node:crypto";
+import { sameSecret } from "./same-secret.js";
 import { GatewayService, gatewayProfile } from "../gateway/gateway-service.js";
 import { gatewayBundle } from "../gateway/gateway-bundle.js";
 import { capabilityContracts, capabilitySchemas } from "../actions/capability-contracts.js";
@@ -33,12 +33,6 @@ function gatewayError(code, message = code) {
 
 function bearer(req) {
   return req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice("Bearer ".length) : null;
-}
-
-function sameSecret(left, right) {
-  if (typeof left !== "string" || typeof right !== "string") return false;
-  const a = Buffer.from(left); const b = Buffer.from(right);
-  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 function authError(error) {

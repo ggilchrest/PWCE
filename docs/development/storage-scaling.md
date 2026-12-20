@@ -1,0 +1,81 @@
+# PWCE indexed storage and recovery
+
+New Studio runtimes use SQLite by default. Existing Gateway bundles, Studio routes, and consumer schemas remain compatible.
+
+## Runtime and compatibility
+
+- PWCE requires Node 22.13 or newer. The built-in SQLite driver loads when PWCE constructs a SQLite store. See the [Node SQLite documentation](https://nodejs.org/api/sqlite.html).
+- `createStudioHttpServer` defaults to `.dev/pwce/state.sqlite`. Existing `.dev/pwce/state.json` causes a migration-required startup failure; an operator explicitly selects the converted path using `PWCE_STATE_PATH`. There is no silent conversion or empty-state fallback.
+- `PWCE_STORAGE_BACKEND=json` plus an explicit `PWCE_STATE_PATH` supports a checked rollback. It cannot write an old JSON source marked as migrated.
+- `StateStore` remains a legacy JSON compatibility/fixture adapter; `{backend:'sqlite'}` constructs `SQLiteStateStore`. Injected stores are authoritative and are not silently changed. Composition hosts must select the intended backend during coordinated adoption.
+- `load()`, full-state `transaction()` results and full-state `subscribe()` remain slow compatibility/backup operations. Runtime hot paths use `readState`, `writeState`, indexed record/history operations, and `subscribeCommits`.
+
+## Storage and transaction boundaries
+
+SQLite has an application identity and versioned `user_version=1`. Tables separately store sites, sources, entities, observations, idempotency keys, projections, actions, approvals, audit and durable events. Metadata retains schema/world/revision, Studio authentication and extension fields. Records retain their JSON field order and original contents. Identity, site, entity/property/time, acceptance position, action request, approval request and event sequence indexes support bounded reads.
+
+One serialized writer owns a database. A `custody_owner` row is claimed under `BEGIN IMMEDIATE`; another live process/store is rejected. A dead PID may be replaced only after the OS reports that it no longer exists, inside SQLite's atomic claim. PID reuse or an inaccessible live PID fails closed. SQLite handles recovery of interrupted SQL transactions; no separate stale filesystem-lock deletion race is involved. Read-only backup connections do not claim the writer and use an SQL read transaction for a consistent full snapshot.
+
+Observation input is detached before queueing, so caller mutation cannot change the accepted fingerprint or integrity. A private transaction draft reads rows lazily, parses detached records, and records only changed rows. Nested mutations and escaped draft records cannot alter committed JSON. Mutators finish before `BEGIN IMMEDIATE`, so network/precondition awaits never hold an SQL write transaction. The bounded writer queue defaults to 256 pending/running operations; overload rejects with `state_writer_busy`/503. `maxPending` is configurable internally.
+
+The synchronous commit writes related state, audit and durable events together using WAL and `synchronous=FULL`. It rolls back all staged rows on any SQL or synchronous commit-hook failure. If rollback cannot be confirmed, the instance refuses further reads and writes until closed and reopened, preventing stale fingerprint caches or uncertain acceptance from being disclosed. Revision and event sequence exhaustion fail before acceptance. Only after successful COMMIT are fingerprint caches updated and independently detached notifications delivered. Listener failures cannot undo acceptance. Constructor `beforeCommit`/`afterCommit` hooks support synthetic fault injection and diagnostics; they are synchronous and never part of an HTTP input.
+
+The Gateway uses compact commits without full before/after snapshots. Source degradation, observation invalidation and action updates are generated within their domain transaction. Principal/capability changes use explicit durable-event transactions; those changes are awaited before dependent disclosure. Failure closes affected streams and fails dependent requests rather than publishing an uncommitted notice. Restoration merges notifications committed during initialization instead of discarding them. Replay retains exact event identity/cursor and existing retention/resynchronization behavior.
+
+Physical actions keep the original boundary: admission, `started`/attempt and relevant checks are committed before target contact. Target waits occur outside SQL transactions. A recovered `started` or uncertain action cannot authorize another automatic invocation. Current authority, grant, snapshot, deadline, target and approval checks remain at dispatch. Studio also rechecks sign-in after awaited reads and inside queued approval/action writes.
+
+## Fingerprints and query compatibility
+
+History hashes use the same ordered record fields and JSON serialization as the original implementation. Equal timestamps retain acceptance order. The cursor retains its version/key/offset/hash encoding and invalidates when the selected stream changes, including evidence outside a requested time window. Audit-only and unrelated-stream changes do not invalidate it. Historical conflict selection remains independent of page offset.
+
+Current material hashes retain the exact old JSON bytes. A cached SHA prefix can extend acceptance-ordered observations without rehashing earlier history while sites/sources/entities stay unchanged. Projection suffixes are refreshed. Site, source or entity changes invalidate that prefix. Per-stream history digests use stored fingerprint projections and extend chronological appends; late evidence rebuilds the selected stream. The cache is bounded to 1,024 streams. Cache state is derived, never authoritative, and is safely rebuilt after restart.
+
+## Offline JSON import
+
+Stop all old writers first. `--offline` is an explicit assertion of that prerequisite; old released binaries cannot honor newly added fence markers. Never point this utility at a running or production file during qualification.
+
+```sh
+node scripts/migrate-state.mjs import /isolated/old/state.json /isolated/new/state.sqlite --offline
+```
+
+The source must be a regular file and the destination must be separate. SQLite runtime files must be regular files with one link; alias paths are refused to preserve single-writer custody. Versions 0/absent migrate through the existing version-1 state migration; unknown versions fail. Validation covers observation integrity/identity, idempotency links, projection evidence links, action/approval identity, attempts and event sequences. Existing conflicting destinations are never overwritten.
+
+A separate SQLite control database serializes the offline job and atomically recovers a dead job owner. A source fence blocks current legacy writers. The utility creates an exclusive mode-0600 byte-for-byte JSON backup, persists a versioned receipt, imports into a fresh temporary database, checks SQLite integrity, counts and a complete canonical round-trip digest, and verifies unchanged source bytes. The temporary database is checkpointed, closed and fsynced before atomic non-overwriting same-directory hard-link publication. Receipt updates and parent directories are fsynced. The source is retained unchanged and marked migrated to block reuse by current legacy code.
+
+Resuming with the same source/destination validates the retained backup and control receipt. An interruption before publication can use a new temporary import; prior temporary paths are retained in `abandonedTemps` for operator cleanup after review. An interruption after publication validates the published database before completing the receipt. If interrupted between creating and removing the publication hard link, resume verifies both inode identities and removes only that owned temporary alias before opening the database. A changed source, tampered backup, changed published state or different destination fails closed. Repeating an unchanged completed import reports `alreadyComplete`; it never resets newer state.
+
+## Rollback and backups
+
+After any post-cutover commit, rollback exports the CURRENT acknowledged state into a new JSON destination. It does not restore the pre-cutover backup:
+
+```sh
+node scripts/migrate-state.mjs rollback /isolated/new/state.sqlite /isolated/rollback/current.json --offline
+```
+
+The source must be a stopped, valid SQLite store. The exported JSON is validated and fsynced, with a versioned digest/count/revision receipt. Existing different destinations are rejected. The SQLite source is marked rolled back to prevent subsequent application startup against the stale branch. Original action attempts, uncertain outcomes, approvals and events are preserved. Keep all live bindings disabled while checking either format.
+
+`pwce-state-backup.mjs` keeps `pwce-state-backup.v1` compatibility. With no explicit path it defaults to SQLite; an explicit `PWCE_STORAGE_BACKEND=json` uses the old default `state.json`. For an explicit existing `PWCE_STATE_PATH`, the file header selects SQLite or legacy JSON unless a backend is specified. A new explicit restore path retains legacy JSON behavior, with `.sqlite`, `.sqlite3` or `.db` selecting SQLite; `PWCE_STORAGE_BACKEND` overrides inference. Thus existing composition calls that pass `world.json` without a backend continue to work. SQLite backup uses a consistent read-only snapshot. Offline SQLite restore builds and verifies a private mode-0600 staging database, checkpoints/closes/fsyncs it, then publishes without overwriting an unrelated destination. A private `.pwce-restore-<destination-hash>/control.sqlite` serializes restorers using the same live/dead-writer custody rules and durably records a versioned prepared receipt before publication. The receipt binds the exact backup bytes, canonical state digest, staged path, device/inode and checkpointed file digest. POSIX custody directories must be private and owned by the caller. Restore can publish beneath an existing `restore-quarantine.json` marker while retaining that marker unchanged; normal runtime construction/read/write still refuses quarantine, without a runtime bypass.
+
+After interruption, repeat with the SAME backup and destination. If publication left two hard links, recovery verifies the recorded device/inode, exactly two links, file digest and absence of WAL/SHM state before removing only the recorded staged alias. A crash after alias removal also resumes. A matching completed receipt acknowledges the existing unchanged file without rewriting it. Another backup, changed published database, substituted staging file, extra alias, unsafe custody directory or unrelated destination fails closed without deleting or replacing that evidence. Unknown/orphaned stages are not automatically deleted; preserve the private receipt directory for inspection. Once the restored store has been opened for writing or changed, an old restore receipt cannot reset it. Runtime authority/source rebinding and quarantine review remain separate. Composition-level encrypted recovery and fresh authority/source rebinding requirements remain in effect.
+
+## Verification and measurement
+
+`test/sqlite-storage.test.js` and its synthetic crash child exercise row isolation, concurrent/duplicate/conflicting/out-of-order ingress, exact history hashes/cursors, failed COMMIT rollback, writer ownership/backpressure, waits without an SQL transaction, current digest compatibility, interrupted import at four stages, legacy migration, bad versions/records/backups/destinations, commit crashes before notification, event replay, checkpointed restore, hard restore crashes before/after publication and alias removal, exact-inode alias cleanup, changed-file/backup rejection, serialized restorers, and physical-action crashes before/after fake target contact. Both legacy and SQLite modes run the existing complete contract/Studio/Gateway/action suites. JSON filesystem-failure tests explicitly keep the JSON adapter; SQLite has independent SQL commit-failure tests, including both incident transports and retry admission.
+
+```sh
+node --test --test-timeout=30000
+PWCE_STORAGE_BACKEND=sqlite NODE_NO_WARNINGS=1 node --test --test-timeout=30000
+npm run validate
+```
+
+The new `benchmark-sqlite-storage.mjs` compares the original source against this candidate using identical synthetic dimensions and durable acknowledgement: the original JSON path gets file fsync, rename and parent-directory fsync; SQLite uses WAL FULL. Earlier v1 SQLite event-loop zeros had no timer samples and must be treated as unmeasured. The v2 harness arms a 1ms heartbeat before work and flushes it after the timed window, reports its sample count, and uses null when no sample exists. A synchronous batch can block that timer for its entire duration even when individual request latency is small. `benchmark-sqlite-checkpoints.mjs` measures default 1,000-page automatic checkpoints, a pinned snapshot and a separate-process backup using only disposable synthetic files. Its post-work PASSIVE and TRUNCATE costs are reported separately; WAL salt changes verify that automatic checkpoint reuse was actually exercised.
+
+## Limits
+
+- Built-in SQLite operations are synchronous and can block the event loop; the writer queue is bounded, but this candidate does not move the connection into a worker.
+- Signed extended-year timestamps use a selected-stream compatibility fallback to preserve the previous ICU ordering, hashes and cursor bytes. Ordinary ISO-year histories use indexed pages.
+- Cold history fingerprints scan the selected stream. Site/source/entity changes can require an exact material-hash rebuild over history. Preserving the old SHA-256 bytes prevents substituting a counter or Merkle digest. Large projection suffixes still cost proportional work.
+- History pages fetch only limit-plus-one rows. A bounded internal cache turns continuing legacy offset cursors into index seeks without changing their bytes. A deep cursor after restart or cache eviction falls back to indexed OFFSET work; initial fingerprints still scan their selected stream.
+- Legacy full snapshots/subscribers and offline import/export remain proportional to total state. Compact notifications are the intended runtime path.
+- Benchmark bytes distinguish JSON payload writes, SQLite changed-row payload and appended WAL frames. Physical device writes, filesystem amplification and deferred checkpoint work are not claimed as measured. Warm steady-state results do not establish cold-start or arbitrary metadata-update capacity.
+- No new public wire contract, composition compatibility revision pair, browser acceptance, production durability SLA, power-loss hardware test, live effect or deployment acceptance is claimed. Hard process crashes, SQL rollback and synthetic replay are distinct evidence.

@@ -1,3 +1,4 @@
+import { writeState } from '../runtime/storage-operations.js';
 import {createHash} from 'node:crypto';
 import Ajv from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
@@ -63,7 +64,7 @@ export class ConditionService {
   if(!validInput(input))throw fail('condition_input_invalid',422);
   input=structuredClone(input);const binding=this.#bindings.get(bindingRef);
   if(!binding)throw fail('condition_source_not_authorized',403);
-  const result=await this.#store.transaction(state=>{
+  const result=await writeState(this.#store, state=>{
    const now=this.#now(),s=this.#state(state);this.#expire(s,state.worldRef,now);
    if(binding.worldRef!==state.worldRef||!binding.eventClasses.includes(input.eventClass)||rank[input.severity]>rank[binding.maximumSeverity])throw fail('condition_source_not_authorized',403);
    const identity='pwce:condition:'+hash([binding.sourceRef,binding.worldRef,binding.siteRef,binding.zoneRef,input.conditionKey]);
@@ -87,7 +88,7 @@ export class ConditionService {
  async request(request,{principalRef,assertCurrent}={}) {
   if(!validRequest(request)||!ref(principalRef)||typeof assertCurrent!=='function')throw fail('condition_request_invalid',422);
   request=structuredClone(request);
-  const result=await this.#store.transaction(state=>{
+  const result=await writeState(this.#store, state=>{
    assertCurrent(state);const now=this.#now(),s=this.#state(state);this.#expire(s,state.worldRef,now);
    const matches=c=>c.worldRef===request.worldRef&&c.siteRef===request.siteRef&&(!request.sourceRef||c.sourceRef===request.sourceRef)&&(!request.zoneRef||c.zoneRef===request.zoneRef);
    const response={profileId:urgentConditionContracts.profileId,profileVersion:urgentConditionContracts.profileVersion,operation:request.operation,status:'ok',evaluatedAt:new Date(now).toISOString(),conditions:[],nextCursor:s.sequence,hasMore:false,resyncReason:null,acknowledgment:null};

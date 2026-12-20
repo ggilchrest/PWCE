@@ -354,6 +354,7 @@ test("gateway invalidation replay survives service restart", async () => {
   assert.equal(beforeRestart.events.some((event) => event.type === "context.invalidated"), true);
   firstGateway.close();
 
+  await firstStore.close?.();
   const secondStore = new StateStore({ path });
   const secondGateway = new GatewayService({ store: secondStore });
   secondGateway.registerPrincipal({ principalRef: "agent.fixture", token: "fixture-secret-token", siteRefs: ["home.one"] });

@@ -1,44 +1,22 @@
 import test from 'node:test';
+import { assertPinnedArtifacts } from './helpers/pinned-artifacts.js';
 import assert from 'node:assert/strict';
+import {createRecoveryFixture} from './helpers/recovery-gateway-fixture.js';
 import {createHash,randomUUID} from 'node:crypto';
-import {createServer} from 'node:http';
-import {readFile,mkdtemp,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {readFile} from 'node:fs/promises';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import {approvalRecoveryContracts as bundle,approvalRecoverySchemas} from '../src/gateway/approval-recovery-contracts.js';
-import {StateStore,emptyState} from '../src/runtime/state-store.js';
-import {ActionService} from '../src/actions/action-service.js';
-import {ApprovalService,actionFingerprint} from '../src/actions/approval-service.js';
-import {GatewayService} from '../src/gateway/gateway-service.js';
-import {createGatewayHttpBinding} from '../src/http/gateway-server.js';
+import {StateStore} from '../src/runtime/state-store.js';
+import {ApprovalService} from '../src/actions/approval-service.js';
 import {dispatchBundle} from '../src/gateway/dispatch-bundle.js';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const [validRequest,validResponse,validEvidence]=approvalRecoverySchemas.map(item=>{const ajv=new Ajv2020({strict:true,strictRequired:false});addFormats(ajv);return ajv.compile(JSON.parse(item.schemaJson));});
-async function fixture(t,{persistent=false,unknown=false}={}){
- let now=Date.now(),calls=0,checks=0,reconciles=0;
- const clock=()=>new Date(now),token='synthetic-recovery-agent',dispatcherToken='synthetic-recovery-trusted-dispatcher-token';
- const dir=persistent?await mkdtemp(join(tmpdir(),'pwce-admission-recovery-')):null,path=dir?join(dir,'state.json'):null;
- if(dir)t.after(()=>rm(dir,{recursive:true,force:true}));
- const store=new StateStore(path?{path}:{state:emptyState()});
- const target={identity:'synthetic.recovery-proof',async checkPreconditions(){checks++;return {allowed:true,observed:{synthetic:true},reasonCode:'synthetic_ready'};},async invoke(){calls++;return {status:unknown?'outcome_unknown':'succeeded',externalEffectOccurred:unknown?'unknown':true};},async getInvocation(){reconciles++;return {status:'succeeded',externalEffectOccurred:true};}};
- const approvals=new ApprovalService({store,clock});const actions=new ActionService({store,target,clock,approvalService:approvals});actions.registerGrant({principalRef:'agent.fixture',siteRefs:['home.one'],capabilityRefs:['home.light.set_level']});
- const gateway=new GatewayService({store,actionService:actions,clock}),binding=createGatewayHttpBinding({store,token,dispatcherToken,actionService:actions,gateway});
- const server=createServer((req,res)=>binding.handle(req,res,new URL(req.url,'http://127.0.0.1').pathname));await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));gateway.close();});
- const send=async(route,body,headers={},method=body===undefined?'GET':'POST')=>{
-  const response=await fetch(`http://127.0.0.1:${server.address().port}/gateway/v1${route}`,{method,headers:{authorization:`Bearer ${token}`,'content-type':'application/json',...headers},...(body===undefined?{}:{body:typeof body==='string'?body:JSON.stringify(body)}),signal:AbortSignal.timeout(3000)});
-  return {status:response.status,headers:response.headers,body:await response.json()};
- };
- const identity={assistantRef:'assistant.synthetic',endpointRef:'endpoint.synthetic',participantRefs:['participant.one','participant.two'],audienceRef:'audience.synthetic'};
- const authority=await send('/authority',{...identity,siteRefs:['home.one']}),scope={...identity,authorityContextRef:authority.body.authorityContextRef,worldRef:'world.personal.v1',executionEnvironmentRef:'test'};
- const snapshot=(await send('/request',{...scope,operation:'capabilities.getSnapshot'})).body;
- const request={...scope,profileId:'pwce-agent-gateway.v1',profileVersion:'1.0.0',dispatchProfileId:dispatchBundle.dispatchProfileId,dispatchProfileVersion:dispatchBundle.dispatchProfileVersion,operation:'authority.authorizeDispatch',requestId:'synthetic-admission',correlationId:'synthetic-correlation',deadline:new Date(now+30000).toISOString(),snapshotRef:snapshot.snapshotRef,capabilityRef:'home.light.set_level',capabilityVersion:'1.0.0',capabilityOperation:'light.set_level',siteRef:'home.one',targetEntityId:'light.synthetic',parameters:{level:0.5},idempotencyKey:'synthetic-original-admission',approvalRequired:true,approvalRef:null};
- const dispatchHeaders={'x-pwce-dispatcher-token':dispatcherToken,'x-pwce-dispatch-contract':dispatchBundle.bundleDigest},headers={'x-pwce-approval-recovery-contract':bundle.bundleDigest};
- const fingerprint=actionFingerprint({...request,operation:request.capabilityOperation,principalRef:'agent.fixture',gatewayScope:{worldRef:request.worldRef,...identity}});
- const query=()=>({...structuredClone(scope),profileId:'pwce-agent-gateway.v1',profileVersion:'1.0.0',approvalProfileId:bundle.profileId,approvalProfileVersion:bundle.profileVersion,operation:'authority.recoverApproval',requestId:randomUUID(),correlationId:request.correlationId,deadline:new Date(now+30000).toISOString(),idempotencyKey:request.idempotencyKey,requestFingerprint:fingerprint,originalSnapshotRef:request.snapshotRef});
- return {approvals,token,path,target,store,actions,gateway,send,request,query,headers,dispatchHeaders,clock,advance:ms=>{now+=ms;},calls:()=>calls,checks:()=>checks,reconciles:()=>reconciles};
+async function fixture(t,options={}){
+ const {scope,request,fingerprint,clock,...rest}=await createRecoveryFixture(t,options,true);
+ const query=()=>({...structuredClone(scope),profileId:'pwce-agent-gateway.v1',profileVersion:'1.0.0',approvalProfileId:bundle.profileId,approvalProfileVersion:bundle.profileVersion,operation:'authority.recoverApproval',requestId:randomUUID(),correlationId:request.correlationId,deadline:new Date(clock().getTime()+30000).toISOString(),idempotencyKey:request.idempotencyKey,requestFingerprint:fingerprint,originalSnapshotRef:request.snapshotRef});
+ const headers={'x-pwce-approval-recovery-contract':bundle.bundleDigest};
+ return {...rest,request,query,headers,clock};
 }
 const recover=f=>f.send('/approval-recovery',f.query(),f.headers);
 const requestApproval=f=>f.send('/dispatch',f.request,f.dispatchHeaders);
@@ -46,8 +24,7 @@ function known(result){assert.equal(result.status,200,JSON.stringify(result.body
 function unknown(result){assert.equal(result.status,200,JSON.stringify(result.body));assert.ok(validResponse(result.body),JSON.stringify(validResponse.errors));assert.equal(result.body.status,'unknown');assert.equal(result.body.approvalEvidence,null);}
 
 test('approval recovery publishes a deterministic separate bundle and exact schemas',async t=>{
- const f=await fixture(t),result=await f.send('/approval-recovery/bundle');assert.deepEqual(result.body,bundle);const aggregate=createHash('sha256');
- for(const artifact of bundle.artifacts){const bytes=await readFile(artifact.path);assert.equal(hash(bytes),artifact.sha256);aggregate.update(artifact.path).update('\0').update(bytes);}assert.equal(aggregate.digest('hex'),bundle.bundleDigest);
+ const f=await fixture(t),result=await f.send('/approval-recovery/bundle');assert.deepEqual(result.body,bundle);await assertPinnedArtifacts(bundle);
  assert.ok(validRequest(f.query()),JSON.stringify(validRequest.errors));assert.equal((await f.send('/approval-recovery/bundle',undefined,{authorization:'Bearer wrong'})).status,401);
 });
 
@@ -103,6 +80,6 @@ test('approval recovery enforces byte and current-deadline bounds',async t=>{
 });
 
 test('original approval evidence survives reopening durable producer storage',async t=>{
- const f=await fixture(t,{persistent:true});await requestApproval(f);const first=known(await recover(f)),reopened=new ApprovalService({store:new StateStore({path:f.path}),clock:f.clock});
+ const f=await fixture(t,{persistent:true});await requestApproval(f);const first=known(await recover(f)),reopened=new ApprovalService({store:new StateStore({path:f.path,readOnly:true}),clock:f.clock});
  f.approvals.readGatewayEvidence=input=>reopened.readGatewayEvidence(input);assert.deepEqual(known(await recover(f)),first);assert.equal(f.calls(),0);
 });

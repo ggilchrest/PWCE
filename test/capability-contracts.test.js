@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { assertPinnedArtifacts } from './helpers/pinned-artifacts.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -18,9 +19,7 @@ const inputValid=ajv.compile(inputSchema),resultValid=ajv.compile(resultSchema);
 const validInput={siteRef:'home.one',targetEntityId:'light.synthetic',parameters:{level:0.4}};
 
 test('public capability descriptors and schemas have independently reproducible byte pins',async()=>{
- const aggregate=createHash('sha256');
- for(const item of capabilityContracts.artifacts){const bytes=await readFile(item.path);assert.equal(hash(bytes),item.sha256);aggregate.update(item.path).update('\0').update(bytes);}
- assert.equal(aggregate.digest('hex'),capabilityContracts.bundleDigest);
+ await assertPinnedArtifacts(capabilityContracts);
  assert.deepEqual(JSON.parse(await readFile('contracts/capabilities/bundle-manifest.json','utf8')),capabilityContracts);
  for(const value of capabilitySchemas){assert.equal(hash(value.schemaJson),value.artifact.sha256);assert.equal(Buffer.byteLength(value.schemaJson),value.artifact.byteLength);assert.equal(JSON.parse(value.schemaJson).$id,value.artifact.reference);assert.equal(JSON.parse(value.schemaJson).$schema,value.artifact.schemaRef);}
  const descriptor=capabilitySnapshot()[0];assert.ok(descriptor.title&&descriptor.description);

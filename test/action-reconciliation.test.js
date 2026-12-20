@@ -155,9 +155,11 @@ test('durable recovery survives reopening the state file with the original targe
   const directory = await mkdtemp(join(tmpdir(), 'pwce-reconciliation-')), path = join(directory, 'state.json');
   try {
     const f = setup(undefined, { store: new StateStore({ path }) }), actionRef = await attempted(f);
-    const restored = new ActionService({ store: new StateStore({ path }), target: f.target });
+    await f.store.close?.();
+    const restoredStore = new StateStore({ path });
+    const restored = new ActionService({ store: restoredStore, target: f.target });
     const result = await restored.reconcile(actionRef); assert.equal(result.status, 'succeeded'); assert.equal(f.target.invokes, 1);
-    const saved = await new StateStore({ path }).load(); assert.deepEqual(saved.actions[actionRef], result);
+    const saved = await restoredStore.load(); assert.deepEqual(saved.actions[actionRef], result);
     assert.equal(saved.actions[actionRef].dispatchResult.reasonCode, 'synthetic_lost_reply');
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

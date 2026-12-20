@@ -36,8 +36,12 @@ function decodeCursor(cursor, key, stateRevision) {
   return decoded.offset;
 }
 
-function sourceRevision(state, input) {
-  const relevant = sortByEventTime(state.observations.filter((observation) => matches(observation, input))).map((observation) => ({ recordId: observation.recordId, eventTime: observation.eventTime, value: observation.payload.value, quality: observation.payload.quality, freshnessMs: observation.payload.freshnessMs, recordedAt: observation.recordedAt, sourceId: observation.sourceId }));
+function matchingHistory(state, input) {
+  return sortByEventTime(state.observations.filter((observation) => matches(observation, input)));
+}
+
+function sourceRevision(observations) {
+  const relevant = observations.map((observation) => ({ recordId: observation.recordId, eventTime: observation.eventTime, value: observation.payload.value, quality: observation.payload.quality, freshnessMs: observation.payload.freshnessMs, recordedAt: observation.recordedAt, sourceId: observation.sourceId }));
   return createHash("sha256").update(JSON.stringify(relevant)).digest("hex");
 }
 
@@ -53,16 +57,20 @@ function boundaryTime(value, label) {
 }
 
 function historyFromState(state, input) {
-  const observations = sortByEventTime(state.observations.filter((observation) => matches(observation, input)));
+  const observations = matchingHistory(state, input);
   const from = boundaryTime(input.from, "from");
   const to = boundaryTime(input.to, "to");
   const bounded = observations.filter((observation) => (!from || observation.eventTime >= from) && (!to || observation.eventTime <= to));
   const limit = boundedLimit(input.limit);
   const key = `${input.siteRef}::${input.externalEntityId}::${input.property}::${from ?? ""}::${to ?? ""}`;
-  const offset = decodeCursor(input.cursor, key, sourceRevision(state, input));
+  // Fingerprint the complete selected stream, including records outside the
+  // requested time window. Cursors keep their existing invalidation semantics.
+  // Reuse this request's stable order rather than filtering/sorting/hashing it
+  // again for cursor validation and the response.
+  const revision = sourceRevision(observations);
+  const offset = decodeCursor(input.cursor, key, revision);
   const observationsPage = bounded.slice(offset, offset + limit);
   const hasMore = bounded.length > offset + limit;
-  const revision = sourceRevision(state, input);
   const result = { status: bounded.length ? "known" : "unknown", siteRef: input.siteRef, entityRef: entityRef(input.siteRef, input.externalEntityId), property: input.property, sourceRevision: revision, observations: observationsPage.map(summarizeObservation), hasMore, nextCursor: hasMore ? encodeCursor(key, offset + limit, revision) : null, limitations: hasMore ? ["History results are bounded by the requested limit; use nextCursor to continue within this source revision."] : [] };
   return { result, bounded };
 }
@@ -71,8 +79,18 @@ function summarizeObservation(observation) {
   return { observationRef: observation.recordId, eventTime: observation.eventTime, recordedAt: observation.recordedAt, value: observation.payload.value, quality: observation.payload.quality, sourceRef: observation.sourceId, freshnessMs: observation.payload.freshnessMs };
 }
 
+async function historyFromStore(store, input, includeLatest = false) {
+  if (!store.historyPage) return historyFromState(await store.load(), input);
+  const from = boundaryTime(input.from, 'from'), to = boundaryTime(input.to, 'to');
+  const limit = boundedLimit(input.limit);
+  const key = `${input.siteRef}::${input.externalEntityId}::${input.property}::${from ?? ''}::${to ?? ''}`;
+  const page = await store.historyPage({ ...input, from, to, limit, includeLatest }, revision => decodeCursor(input.cursor, key, revision));
+  const hasMore = page.hasMore;
+  return { result: { status: page.known ? 'known' : 'unknown', siteRef: input.siteRef, entityRef: entityRef(input.siteRef, input.externalEntityId), property: input.property, sourceRevision: page.revision, observations: page.observations.map(summarizeObservation), hasMore, nextCursor: hasMore ? encodeCursor(key, page.offset + limit, page.revision) : null, limitations: hasMore ? ['History results are bounded by the requested limit; use nextCursor to continue within this source revision.'] : [] }, bounded: page.latest };
+}
+
 export async function queryHistory(store, input) {
-  return historyFromState(await store.load(), input).result;
+  return (await historyFromStore(store, input)).result;
 }
 
 export async function queryAsOf(store, input) {
@@ -80,7 +98,7 @@ export async function queryAsOf(store, input) {
   if (!asOf) throw queryError("invalid_request", "asOf is required");
   // Choose from the complete time-bounded snapshot. Pagination only limits the
   // accompanying history page; it must never move the selected point in time.
-  const { result: history, bounded } = historyFromState(await store.load(), { ...input, to: asOf });
+  const { result: history, bounded } = await historyFromStore(store, { ...input, to: asOf }, true);
   const selected = bounded.at(-1);
   if (!selected) return { ...history, status: "unknown", knowledgeState: "unknown", basis: null, reason: "no_evidence_at_boundary", asOf };
   const latest = bounded.filter(observation => observation.eventTime === selected.eventTime);
@@ -95,9 +113,14 @@ export async function queryAsOf(store, input) {
 }
 
 export async function explainCurrent(store, input, { now = () => new Date() } = {}) {
+  if (store.currentEvidence) {
+    const { projection, revision } = await store.currentEvidence(input);
+    if (!projection) return { status: 'unknown', sourceRevision: revision, reason: 'no_accepted_observation', limitations: ['No accepted Observation supports this query.'] };
+    return { ...qualifyProjection(projection, now()), sourceRevision: revision };
+  }
   const state = await store.load();
   const key = `${entityRef(input.siteRef, input.externalEntityId)}::${input.property}`;
   const projection = state.projections[key];
-  if (!projection) return { status: "unknown", sourceRevision: sourceRevision(state, input), reason: "no_accepted_observation", limitations: ["No accepted Observation supports this query."] };
-  return { ...qualifyProjection(projection, now()), sourceRevision: sourceRevision(state, input) };
+  if (!projection) return { status: "unknown", sourceRevision: sourceRevision(matchingHistory(state, input)), reason: "no_accepted_observation", limitations: ["No accepted Observation supports this query."] };
+  return { ...qualifyProjection(projection, now()), sourceRevision: sourceRevision(matchingHistory(state, input)) };
 }

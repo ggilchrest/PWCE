@@ -7,11 +7,11 @@ import {StateStore, emptyState} from '../src/runtime/state-store.js';
 import {RecordingPolicyService} from '../src/incidents/recording-policy.js';
 
 const settings = {siteRef: 'site.one', zoneRef: 'zone.entry', label: 'Synthetic private zone label', sourceRef: 'source.camera', cameraResourceRef: 'mac:avfoundation:synthetic/input', eventClasses: ['door.open'], quotaBytes: 1024 * 1024, expectedRevision: 0};
-async function fixture(t) {
+async function fixture(t, backend) {
   const directory = await mkdtemp(join(tmpdir(), 'recording-policy-')); t.after(() => rm(directory, {recursive: true, force: true}));
   const path = join(directory, 'state.json'), state = emptyState();
   state.sites['site.one'] = {siteRef: 'site.one'}; state.sources['source.camera'] = {siteRef: 'site.one', sourceRef: 'source.camera'};
-  const store = new StateStore({path, state}); await store.save();
+  const store = new StateStore({path, state, backend}); await store.save();
   let auth = {principalRef: 'principal.synthetic-owner', siteRefs: ['site.one']};
   const currentAuthority = () => auth, service = new RecordingPolicyService({store});
   return {directory, path, store, service, currentAuthority, revoke() {auth = null;}, save(input = settings) {return service.save({input, currentAuthority});}, permission(permission, allowed, expectedRevision) {return service.setPermission({input: {siteRef: settings.siteRef, zoneRef: settings.zoneRef, permission, allowed, expectedRevision}, currentAuthority});}};
@@ -23,7 +23,7 @@ test('settings persist without permissions; observation and recording are separa
   let next = await f.permission('observation', true, 1); assert.equal(next.recordingAllowed, false);
   next = await f.permission('recording', true, 2); assert.equal(next.observationAllowed, true);
   next = await f.permission('observation', false, 3); assert.equal(next.recordingAllowed, true, 'recording need not depend on interpretation or observation consumers');
-  const restarted = new RecordingPolicyService({store: new StateStore({path: f.path})});
+  const restarted = new RecordingPolicyService({store: new StateStore({path: f.path, readOnly: true})});
   assert.deepEqual(await restarted.list({siteRef: 'site.one', currentAuthority: f.currentAuthority}), [next]);
   next = await f.save({...settings, label: 'Changed source policy', expectedRevision: 4}); assert.equal(next.observationAllowed, false); assert.equal(next.recordingAllowed, false);
   const audit = (await f.store.load()).audit; assert.equal(audit.length, 5); assert.doesNotMatch(JSON.stringify(audit), /private zone label|principal.synthetic-owner|camera.opaque/);
@@ -61,7 +61,7 @@ test('revocation while waiting for a transaction denies policy writes before com
 });
 
 test('failed persistence does not alter effective policy or create an approval audit', async t => {
-  const f = await fixture(t); await f.save(); const before = await f.store.load();
+  const f = await fixture(t, 'json'); await f.save(); const before = await f.store.load();
   await mkdir(f.path + '.tmp'); await assert.rejects(f.permission('recording', true, 1));
   assert.deepEqual(await f.store.load(), before); assert.deepEqual(JSON.parse(await readFile(f.path)), before);
 });

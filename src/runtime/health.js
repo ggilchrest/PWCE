@@ -1,5 +1,6 @@
+import { readState } from './storage-operations.js';
 export async function getHealth(store, { now = () => new Date() } = {}) {
-  const state = await store.load();
+  const state = await readState(store, ['sources','revision']);
   const sources = Object.values(state.sources).map((source) => ({ sourceRef: source.sourceRef, siteRef: source.siteRef, status: source.status, lastStatusReason: source.lastStatusReason ?? null, lastEventTime: source.lastEventTime ?? null, statusChangedAt: source.statusChangedAt ?? null }));
   const offline = sources.filter((source) => source.status === "offline");
   const unavailable = sources.filter((source) => source.status !== "online");

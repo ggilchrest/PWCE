@@ -129,6 +129,7 @@ test("restart preserves completed invocation and prevents a second target call",
   assert.equal(firstTarget.calls, 1);
 
   const secondTarget = { calls: 0, async invoke() { this.calls += 1; return { status: "succeeded", externalEffectOccurred: true }; } };
+  await firstStore.close?.();
   const secondStore = new StateStore({ path });
   const second = new ActionService({ store: secondStore, target: secondTarget });
   second.registerGrant({ principalRef: "agent.fixture", siteRefs: ["home.one"], capabilityRefs: ["home.light.set_level"] });
