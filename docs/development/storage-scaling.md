@@ -7,6 +7,7 @@ New Studio runtimes use SQLite by default. Existing Gateway bundles, Studio rout
 - PWCE requires Node 22.13 or newer. The built-in SQLite driver loads when PWCE constructs a SQLite store. See the [Node SQLite documentation](https://nodejs.org/api/sqlite.html).
 - `createStudioHttpServer` defaults to `.dev/pwce/state.sqlite`. With an existing `.dev/pwce/state.json`, Studio asks for offline migration and explicit path selection. Naming the default SQLite path before that database exists does not bypass the guard. After migration, select the converted database with `PWCE_STATE_PATH`. Studio does not silently convert the old file or start from empty state.
 - For Studio, blank settings are treated as unset. The supported `PWCE_STORAGE_BACKEND` names are `sqlite` and `json`. JSON requires an explicit `PWCE_STATE_PATH`. Use these settings to open the result of a checked rollback. Studio cannot write an old JSON source marked as migrated.
+- In Studio's default storage directory, `state.sqlite` is reserved for SQLite and `state.json` for JSON. This includes paths that resolve to those destinations. If only the default SQLite database exists, Studio requires offline rollback before opening the missing default JSON destination. Explicit stores elsewhere do not have these filename restrictions.
 - `StateStore` remains a legacy JSON compatibility/fixture adapter; `{backend:'sqlite'}` constructs `SQLiteStateStore`. Injected stores are authoritative and are not silently changed. Composition hosts must select the intended backend during coordinated adoption.
 - `load()`, full-state `transaction()` results and full-state `subscribe()` remain slow compatibility/backup operations. Runtime hot paths use `readState`, `writeState`, indexed record/history operations, and `subscribeCommits`.
 
@@ -31,6 +32,19 @@ History hashes use the same ordered record fields and JSON serialization as the 
 Current material hashes retain the exact old JSON bytes. A cached SHA prefix can extend acceptance-ordered observations without rehashing earlier history while sites/sources/entities stay unchanged. Projection suffixes are refreshed. Site, source or entity changes invalidate that prefix. Per-stream history digests use stored fingerprint projections and extend chronological appends; late evidence rebuilds the selected stream. The cache is bounded to 1,024 streams. Cache state is derived, never authoritative, and is safely rebuilt after restart.
 
 ## Offline JSON import
+
+
+Offline import and rollback were verified on Ubuntu. The importer requires file and directory durability checks before publishing. A native Windows qualification run returned EPERM while syncing before destination publication. Keep that refusal in place and use a filesystem and runtime that provide the required durability for conversion.
+
+To keep using an existing, unmigrated JSON store on Windows, explicitly select it without running the importer. In PowerShell, for the existing default legacy file:
+
+```powershell
+$env:PWCE_STORAGE_BACKEND = 'json'
+$env:PWCE_STATE_PATH = (Resolve-Path '.dev/pwce/state.json').Path
+npm run dev
+```
+
+A source already marked as migrated remains ineligible. Use the converted SQLite path or the output of a verified offline rollback in that case.
 
 Stop all old writers first. `--offline` is an explicit assertion of that prerequisite; old released binaries cannot honor newly added fence markers. Never point this utility at a running or production file during qualification.
 

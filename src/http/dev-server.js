@@ -1,8 +1,8 @@
 import { mkdir, readFile } from "node:fs/promises";
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { readState } from '../runtime/storage-operations.js';
 import { createServer } from "node:http";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve, toNamespacedPath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StateStore } from "../runtime/state-store.js";
 import { getHealth } from "../runtime/health.js";
@@ -24,17 +24,43 @@ const storageDirectory = join(root, ".dev", "pwce");
 const defaultSQLitePath = join(storageDirectory, "state.sqlite");
 const legacyJSONPath = join(storageDirectory, "state.json");
 
-function isDefaultSQLiteDestination(path) {
-  const target = resolve(path);
-  const samePath = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
-  if (samePath(target, defaultSQLitePath)) return true;
-  if (!samePath(basename(target), basename(defaultSQLitePath))) return false;
-  try {
-    // SQLite resolves the parent directory, including links, before opening it.
-    return samePath(realpathSync(dirname(target)), realpathSync(storageDirectory));
-  } catch (error) {
-    if (error.code === 'ENOENT') return false;
-    throw error;
+function storagePathKey(path) {
+  if (process.platform !== 'win32') return path;
+  // SQLite can remove trailing periods and spaces even after a namespace
+  // prefix. Compare the reserved names with those Windows aliases folded.
+  return toNamespacedPath(path).replace(/^(\\\\)\.\\/, '$1?\\').replace(/[ .]+(?=\\|$)/g, '').toLowerCase();
+}
+
+const reservedStoragePaths = new Map([
+  [storagePathKey(defaultSQLitePath), { backend: 'sqlite', path: defaultSQLitePath }],
+  [storagePathKey(legacyJSONPath), { backend: 'json', path: legacyJSONPath }]
+]);
+
+function reservedStudioDestination(path, backend) {
+  if (path === ':memory:') return undefined;
+  const visited = new Set();
+  let target = resolve(path);
+  while (true) {
+    const key = storagePathKey(target);
+    if (visited.has(key)) throw Object.assign(new Error('state_regular_file_required'), { code: 'state_regular_file_required' });
+    visited.add(key);
+    // The SQLite adapter resolves the parent directory and refuses file links.
+    const leaf = lstatSync(target, { throwIfNoEntry: false });
+    if (backend === 'sqlite' && leaf?.isSymbolicLink()) {
+      throw Object.assign(new Error('state_regular_file_required'), { code: 'state_regular_file_required' });
+    }
+    let reserved = reservedStoragePaths.get(key);
+    if (!reserved) {
+      try {
+        const parent = storagePathKey(realpathSync(dirname(target)));
+        reserved = reservedStoragePaths.get(join(parent, basename(key)));
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+    if (reserved) return reserved;
+    if (!leaf?.isSymbolicLink()) return undefined;
+    target = resolve(dirname(target), readlinkSync(target));
   }
 }
 
@@ -45,13 +71,20 @@ function createConfiguredStudioStore(env) {
     throw Object.assign(new Error('unsupported storage backend'), { code: 'unsupported_storage_backend' });
   }
   const configuredPath = env.PWCE_STATE_PATH?.trim() ? env.PWCE_STATE_PATH : undefined;
-  if (existsSync(legacyJSONPath) && (!configuredPath ||
-      (backend === 'sqlite' && !existsSync(defaultSQLitePath) && isDefaultSQLiteDestination(configuredPath)))) {
+  const reserved = configuredPath ? reservedStudioDestination(configuredPath, backend) : undefined;
+  if (reserved && backend !== reserved.backend) {
+    throw Object.assign(new Error('PWCE_STORAGE_BACKEND must match the reserved Studio state filename'), { code: 'storage_backend_path_mismatch' });
+  }
+  if ((!configuredPath || (reserved?.backend === 'sqlite' && !existsSync(defaultSQLitePath))) && existsSync(legacyJSONPath)) {
     throw new Error('Legacy state requires an explicit offline migration and PWCE_STATE_PATH selection');
   }
   if (backend === 'json' && !configuredPath) throw new Error('JSON rollback requires an explicit PWCE_STATE_PATH');
-  return new StateStore({ backend, path: configuredPath ?? defaultSQLitePath });
+  if (reserved?.backend === 'json' && !existsSync(legacyJSONPath) && existsSync(defaultSQLitePath)) {
+    throw Object.assign(new Error('SQLite state requires an explicit offline rollback before selecting legacy JSON'), { code: 'state_sqlite_rollback_required' });
+  }
+  return new StateStore({ backend, path: reserved?.path ?? configuredPath ?? defaultSQLitePath });
 }
+
 const contentTypes = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8" };
 
 function json(res, status, value) {

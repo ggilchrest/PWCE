@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, writeFile, rm, lstat, readdir, link, chmod, symlink } from 'node:fs/promises';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, relative, sep, toNamespacedPath } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { execFile as execFileCallback, fork } from 'node:child_process';
@@ -299,4 +299,123 @@ test('Studio supports selected migrated SQLite and explicit legacy or rollback J
   studio = await start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: rollback } });
   assert.ok((await studio.store.load()).sites['site.synthetic.retained']);
   await closeUnboundStudio(studio);
+});
+
+
+const legacyMigration = /Legacy state requires an explicit offline migration/;
+const explicitJSONPath = /JSON rollback requires an explicit PWCE_STATE_PATH/;
+const reservedMismatch = { code: 'storage_backend_path_mismatch' };
+const offlineRollback = { code: 'state_sqlite_rollback_required' };
+
+async function storedBytes(folder) {
+  const names = (await readdir(folder)).sort();
+  return Promise.all(names.map(async name => [name, await readFile(join(folder, name))]));
+}
+
+test('Studio storage selector covers both backends and all reserved file presence combinations', async t => {
+  // Columns are implicit path, explicit SQLite destination, and explicit JSON destination.
+  // Each pair gives the result for the SQLite and JSON backend respectively.
+  const rows = [
+    { legacy: false, sqlite: false, implicit: ['sqlite', explicitJSONPath], sqlitePath: ['sqlite', reservedMismatch], jsonPath: [reservedMismatch, 'json'] },
+    { legacy: true, sqlite: false, implicit: [legacyMigration, legacyMigration], sqlitePath: [legacyMigration, reservedMismatch], jsonPath: [reservedMismatch, 'json'] },
+    { legacy: false, sqlite: true, implicit: ['sqlite', explicitJSONPath], sqlitePath: ['sqlite', reservedMismatch], jsonPath: [reservedMismatch, offlineRollback] },
+    { legacy: true, sqlite: true, implicit: [legacyMigration, legacyMigration], sqlitePath: ['sqlite', reservedMismatch], jsonPath: [reservedMismatch, 'json'] }
+  ];
+  const backendCases = [
+    { setting: undefined, index: 0 }, { setting: ' ', index: 0 },
+    { setting: 'sqlite', index: 0 }, { setting: 'json', index: 1 }
+  ];
+  const service = { siteRefs: ['site.synthetic'], siteRef: 'site.synthetic', entityId: 'light.synthetic' };
+  for (const row of rows) {
+    const { folder, legacy, sqlite, start } = await studioStartupFixture(t);
+    if (row.legacy) {
+      const state = emptyState();
+      state.sites['site.synthetic.legacy'] = { siteRef: 'site.synthetic.legacy' };
+      await writeFile(legacy, JSON.stringify(state));
+    }
+    if (row.sqlite) {
+      const state = emptyState();
+      state.sites['site.synthetic.sqlite'] = { siteRef: 'site.synthetic.sqlite' };
+      const seeded = new SQLiteStateStore({ path: sqlite, state });
+      await seeded.close();
+    }
+    for (const [path, outcomes] of [[undefined, row.implicit], [sqlite, row.sqlitePath], [legacy, row.jsonPath]]) {
+      for (const selection of backendCases) {
+        const env = { PWCE_STORAGE_BACKEND: selection.setting, PWCE_STATE_PATH: path };
+        const outcome = outcomes[selection.index];
+        const before = await storedBytes(folder);
+        if (typeof outcome !== 'string') {
+          await assert.rejects(async () => closeUnboundStudio(await start({ env, service })), outcome);
+          assert.deepEqual(await storedBytes(folder), before);
+          continue;
+        }
+        const options = outcome === 'json' && !row.legacy ? { env } : { env, service };
+        const studio = await start(options);
+        try {
+          const actual = await studio.store.load();
+          const existed = outcome === 'sqlite' ? row.sqlite : row.legacy;
+          const marker = outcome === 'sqlite' ? 'site.synthetic.sqlite' : 'site.synthetic.legacy';
+          assert.equal(Boolean(actual.sites[marker]), existed);
+        } finally { await closeUnboundStudio(studio); }
+        // The real JSON service queues a final status write when it stops.
+        if (!options.service) await studio.store.transaction(() => {}, { returnState: false });
+        const selected = outcome === 'sqlite' ? sqlite : legacy;
+        const bytes = await readFile(selected);
+        assert.equal(bytes.subarray(0,16).toString() === 'SQLite format 3\0', outcome === 'sqlite');
+        const other = outcome === 'sqlite' ? 'state.json' : 'state.sqlite';
+        const after = await storedBytes(folder);
+        assert.deepEqual(after.filter(([name]) => name === other), before.filter(([name]) => name === other));
+        if (!before.some(([name]) => name === (outcome === 'sqlite' ? 'state.sqlite' : 'state.json'))) await rm(selected);
+      }
+    }
+  }
+});
+
+test('Studio keeps custom filenames while treating aliases of reserved paths as reserved', async t => {
+  const { root, folder, start, legacy, sqlite } = await studioStartupFixture(t);
+  const state = emptyState();
+  state.revision = 9;
+  await writeFile(legacy, JSON.stringify(state));
+  const initial = await storedBytes(folder);
+  const alias = join(root, 'storage-junction');
+  await symlink(folder, alias, 'junction');
+  await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: join(alias, 'state.sqlite') } }), reservedMismatch);
+  await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'sqlite', PWCE_STATE_PATH: join(alias, 'state.json') } }), reservedMismatch);
+  assert.deepEqual(await storedBytes(folder), initial);
+
+  const custom = join(root, 'custom');
+  await mkdir(custom);
+  const oddSQLite = join(custom, 'state.json');
+  const oddJSON = join(custom, 'state.sqlite');
+  await closeUnboundStudio(await start({ env: { PWCE_STORAGE_BACKEND: 'sqlite', PWCE_STATE_PATH: oddSQLite } }));
+  await closeUnboundStudio(await start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: oddJSON } }));
+  assert.equal((await readFile(oddSQLite)).subarray(0,16).toString(), 'SQLite format 3\0');
+  assert.ok(JSON.parse(await readFile(oddJSON, 'utf8')));
+  assert.deepEqual(await storedBytes(folder), initial);
+  await assert.rejects(lstat(sqlite), { code: 'ENOENT' });
+});
+
+test('Studio recognises Windows namespace, case, separators and trailing aliases before writing', { skip: process.platform !== 'win32' }, async t => {
+  const { root, folder, start, legacy, sqlite } = await studioStartupFixture(t);
+  const state = emptyState();
+  state.sites['site.synthetic.legacy'] = { siteRef: 'site.synthetic.legacy' };
+  await writeFile(legacy, JSON.stringify(state));
+  const initial = await storedBytes(folder);
+  const namedAliases = path => [toNamespacedPath(path), toNamespacedPath(path + '.'), toNamespacedPath(path + ' '), path.toUpperCase(), path.replaceAll('\\', '/'), path + '.', path + ' ', relative(process.cwd(), path)];
+  for (const path of namedAliases(sqlite)) {
+    await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'sqlite', PWCE_STATE_PATH: path } }), legacyMigration);
+    await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: path } }), reservedMismatch);
+  }
+  for (const path of namedAliases(legacy)) {
+    await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'sqlite', PWCE_STATE_PATH: path } }), reservedMismatch);
+  }
+  assert.deepEqual(await storedBytes(folder), initial);
+
+  const custom = join(root, 'native-custom');
+  await mkdir(custom);
+  await closeUnboundStudio(await start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: toNamespacedPath(join(custom, 'state.sqlite')) } }));
+  await closeUnboundStudio(await start({ env: { PWCE_STORAGE_BACKEND: 'sqlite', PWCE_STATE_PATH: toNamespacedPath(join(custom, 'state.json')) } }));
+  assert.equal((await readFile(join(custom, 'state.json'))).subarray(0,16).toString(), 'SQLite format 3\0');
+  assert.ok(JSON.parse(await readFile(join(custom, 'state.sqlite'), 'utf8')));
+  assert.deepEqual(await storedBytes(folder), initial);
 });
