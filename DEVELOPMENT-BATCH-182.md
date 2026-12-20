@@ -25,7 +25,7 @@ The first focused run used an incorrect test assertion for the nested error resp
 
 No saved service, live configuration, physical device, model selection, personal import, training or Human acceptance changed. The PWCE private repository remains untouched. Next: generate the Lifestream mapping from this published optional bundle and retain approval request/recovery custody separately from immutable action admission.
 
-Raw logs are retained outside Git at `/Users/gg/Development/Agentic/Tifa/lifestream/.lifestream/benchmarks/pwce-approval-recovery/2026-09-16T141733Z`.
+Raw logs remain in operator-controlled storage outside Git.
 
 ## Source SHA-256
 
