@@ -124,3 +124,18 @@ test("generated gateway client rejects an oversized unterminated SSE frame", asy
   const iterator = client.subscribeInvalidations({ authorityContextRef: "authority.fixture", siteRef: "home.one" });
   await assert.rejects(() => iterator.next(), { code: "limit_exceeded" });
 });
+
+test("generated gateway client preserves explicit secondary-site query fixture", async () => {
+  const requests = [];
+  const client = new PwceAgentGatewayClient({ baseUrl: "http://pwce.local", token: "gateway-test-token", fetchImpl: async (url, options) => {
+    if (url.endsWith("/profile")) return new Response(JSON.stringify({ profileId: "pwce-agent-gateway.v1", profileVersion: "1.0.0", bundleId: "pwce-agent-gateway.bundle.v1", bundleVersion: "1.0.0", schemaStatus: "published", schemaDigest: "32c555ba675b61b4c1ec82245e314a8f6ca537484defbeb48b9fe1b6bdf4e2e2", operationCatalogVersion: "0.1.0", operationCatalogDigest: "445cb4e4b9811a26a41c5821c7d68b09f377b69d24d42ec6dcd0acec5d950b65" }), { status: 200 });
+    requests.push(JSON.parse(options.body));
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  } });
+  await client.queryContext({ authorityContextRef: "authority.fixture", mode: "current", siteRef: "home.two", externalEntityId: "sensor.humidity", property: "humidity" });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].operation, "context.query");
+  assert.equal(requests[0].siteRef, "home.two");
+  assert.equal(requests[0].externalEntityId, "sensor.humidity");
+  assert.equal(requests[0].property, "humidity");
+});
