@@ -5,8 +5,8 @@ New Studio runtimes use SQLite by default. Existing Gateway bundles, Studio rout
 ## Runtime and compatibility
 
 - PWCE requires Node 22.13 or newer. The built-in SQLite driver loads when PWCE constructs a SQLite store. See the [Node SQLite documentation](https://nodejs.org/api/sqlite.html).
-- `createStudioHttpServer` defaults to `.dev/pwce/state.sqlite`. Existing `.dev/pwce/state.json` causes a migration-required startup failure; an operator explicitly selects the converted path using `PWCE_STATE_PATH`. There is no silent conversion or empty-state fallback.
-- `PWCE_STORAGE_BACKEND=json` plus an explicit `PWCE_STATE_PATH` supports a checked rollback. It cannot write an old JSON source marked as migrated.
+- `createStudioHttpServer` defaults to `.dev/pwce/state.sqlite`. With an existing `.dev/pwce/state.json`, Studio asks for offline migration and explicit path selection. Naming the default SQLite path before that database exists does not bypass the guard. After migration, select the converted database with `PWCE_STATE_PATH`. Studio does not silently convert the old file or start from empty state.
+- For Studio, blank settings are treated as unset. The supported `PWCE_STORAGE_BACKEND` names are `sqlite` and `json`. JSON requires an explicit `PWCE_STATE_PATH`. Use these settings to open the result of a checked rollback. Studio cannot write an old JSON source marked as migrated.
 - `StateStore` remains a legacy JSON compatibility/fixture adapter; `{backend:'sqlite'}` constructs `SQLiteStateStore`. Injected stores are authoritative and are not silently changed. Composition hosts must select the intended backend during coordinated adoption.
 - `load()`, full-state `transaction()` results and full-state `subscribe()` remain slow compatibility/backup operations. Runtime hot paths use `readState`, `writeState`, indexed record/history operations, and `subscribeCommits`.
 

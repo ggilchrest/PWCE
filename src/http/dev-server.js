@@ -1,8 +1,8 @@
 import { mkdir, readFile } from "node:fs/promises";
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { readState } from '../runtime/storage-operations.js';
 import { createServer } from "node:http";
-import { extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StateStore } from "../runtime/state-store.js";
 import { getHealth } from "../runtime/health.js";
@@ -20,6 +20,38 @@ import {RecordingPolicyService} from '../incidents/recording-policy.js';
 
 const root = resolve(fileURLToPath(new URL("../../", import.meta.url)));
 const studioRoot = join(root, "src", "studio");
+const storageDirectory = join(root, ".dev", "pwce");
+const defaultSQLitePath = join(storageDirectory, "state.sqlite");
+const legacyJSONPath = join(storageDirectory, "state.json");
+
+function isDefaultSQLiteDestination(path) {
+  const target = resolve(path);
+  const samePath = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  if (samePath(target, defaultSQLitePath)) return true;
+  if (!samePath(basename(target), basename(defaultSQLitePath))) return false;
+  try {
+    // SQLite resolves the parent directory, including links, before opening it.
+    return samePath(realpathSync(dirname(target)), realpathSync(storageDirectory));
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function createConfiguredStudioStore(env) {
+  const backend = typeof env.PWCE_STORAGE_BACKEND === 'string' && !env.PWCE_STORAGE_BACKEND.trim()
+    ? 'sqlite' : env.PWCE_STORAGE_BACKEND ?? 'sqlite';
+  if (backend !== 'sqlite' && backend !== 'json') {
+    throw Object.assign(new Error('unsupported storage backend'), { code: 'unsupported_storage_backend' });
+  }
+  const configuredPath = env.PWCE_STATE_PATH?.trim() ? env.PWCE_STATE_PATH : undefined;
+  if (existsSync(legacyJSONPath) && (!configuredPath ||
+      (backend === 'sqlite' && !existsSync(defaultSQLitePath) && isDefaultSQLiteDestination(configuredPath)))) {
+    throw new Error('Legacy state requires an explicit offline migration and PWCE_STATE_PATH selection');
+  }
+  if (backend === 'json' && !configuredPath) throw new Error('JSON rollback requires an explicit PWCE_STATE_PATH');
+  return new StateStore({ backend, path: configuredPath ?? defaultSQLitePath });
+}
 const contentTypes = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8" };
 
 function json(res, status, value) {
@@ -68,10 +100,7 @@ export async function listAuthorizedSites({ store, siteRefs }) {
 }
 
 export async function createStudioHttpServer({ env = process.env, store, service, incidents = null, incidentMediaPrincipals = [], recordingPolicySource = null, recordingRuntime = null } = {}) {
-  const backend = env.PWCE_STORAGE_BACKEND ?? 'sqlite';
-  if (!store && !env.PWCE_STATE_PATH && existsSync(join(root,'.dev','pwce','state.json'))) throw new Error('Legacy state requires an explicit offline migration and PWCE_STATE_PATH selection');
-  if (!store && backend === 'json' && !env.PWCE_STATE_PATH) throw new Error('JSON rollback requires an explicit PWCE_STATE_PATH');
-  const effectiveStore = store ?? new StateStore({ backend, path: env.PWCE_STATE_PATH ?? join(root, ".dev", "pwce", "state.sqlite") });
+  const effectiveStore = store ?? createConfiguredStudioStore(env);
   try {
   const effectiveService = service ?? await createStudioService({ store: effectiveStore, env });
   const sessions = createStudioSessionRegistry();

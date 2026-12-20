@@ -44,8 +44,9 @@ export class SQLiteStateStore {
         mkdirSync(dirname(this.#path), { recursive: true });
         this.#path = join(realpathSync(dirname(this.#path)), basename(this.#path));
         this.#quarantine();
-        if (existsSync(this.#path)) {
-          const info = lstatSync(this.#path);
+        // A dangling symlink exists as a directory entry even if its target does not.
+        const info = lstatSync(this.#path, { throwIfNoEntry: false });
+        if (info) {
           if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw failure('state_regular_file_required');
           const fd = openSync(this.#path, 'r'), header = Buffer.alloc(16);
           try { readSync(fd, header, 0, 16, 0); } finally { closeSync(fd); }

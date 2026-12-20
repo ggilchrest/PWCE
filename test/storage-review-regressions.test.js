@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm, lstat, readdir, link, chmod } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { cp, mkdir, mkdtemp, readFile, writeFile, rm, lstat, readdir, link, chmod, symlink } from 'node:fs/promises';
+import { dirname, join, relative, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { execFile as execFileCallback, fork } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -13,6 +14,7 @@ import { SQLiteStateStore } from '../src/runtime/sqlite-state-store.js';
 import { createStateBackup, restoreStateBackup } from '../src/runtime/recovery.js';
 import { createStudioHttpServer } from '../src/http/dev-server.js';
 import { startEventLoopProbe } from '../scripts/lib/event-loop-probe.mjs';
+import { migrateJSONToSQLite, rollbackSQLiteToJSON } from '../src/runtime/sqlite-migration.js';
 const execFile = promisify(execFileCallback);
 const defer = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 async function directory(t) { const path = await mkdtemp(join(tmpdir(), 'pwce-storage-review-')); t.after(() => rm(path, { recursive: true, force: true })); return path; }
@@ -191,4 +193,110 @@ test('restore control refuses a non-private custody directory and safely retries
   await chmod(root, 0o700);
   await restoreStateBackup(target, backup, { backend: 'sqlite' });
   assert.equal((await lstat(target)).nlink, 1);
+});
+
+
+async function studioStartupFixture(t) {
+  const root = await directory(t);
+  const source = fileURLToPath(new URL('../', import.meta.url));
+  await Promise.all([
+    cp(join(source, 'src'), join(root, 'src'), { recursive: true }),
+    cp(join(source, 'contracts'), join(root, 'contracts'), { recursive: true }),
+    cp(join(source, 'package.json'), join(root, 'package.json')),
+    symlink(join(source, 'node_modules'), join(root, 'node_modules'), 'junction')
+  ]);
+  const folder = join(root, '.dev', 'pwce');
+  await mkdir(folder, { recursive: true });
+  const { createStudioHttpServer: start } = await import(pathToFileURL(join(root, 'src', 'http', 'dev-server.js')));
+  return { root, folder, start, legacy: join(folder, 'state.json'), sqlite: join(folder, 'state.sqlite') };
+}
+
+async function closeUnboundStudio(studio) {
+  assert.equal(studio.server.listening, false);
+  await new Promise(resolve => studio.server.close(resolve));
+  await studio.store.close?.();
+}
+
+const migrationRequired = /Legacy state requires an explicit offline migration and PWCE_STATE_PATH selection/;
+
+test('Studio refuses to seed an empty default SQLite database beside legacy JSON even when named explicitly', async t => {
+  const { root, folder, start, legacy, sqlite } = await studioStartupFixture(t);
+  const state = emptyState();
+  state.revision = 9;
+  const legacyBytes = JSON.stringify(state);
+  await writeFile(legacy, legacyBytes);
+  const alias = join(root, 'storage-alias');
+  await symlink(folder, alias, 'junction');
+  for (const env of [
+    {},
+    { PWCE_STATE_PATH: ' ' },
+    { PWCE_STATE_PATH: sqlite },
+    { PWCE_STATE_PATH: relative(process.cwd(), sqlite) },
+    { PWCE_STATE_PATH: folder + sep + 'unused' + sep + '..' + sep + 'state.sqlite' },
+    { PWCE_STORAGE_BACKEND: 'sqlite', PWCE_STATE_PATH: join(alias, 'state.sqlite') }
+  ]) {
+    await assert.rejects(async () => closeUnboundStudio(await start({ env })), migrationRequired);
+    assert.deepEqual(await readdir(folder), ['state.json']);
+    assert.equal(await readFile(legacy, 'utf8'), legacyBytes);
+  }
+  const custom = join(folder, 'intentional.sqlite');
+  const studio = await start({ env: { PWCE_STORAGE_BACKEND: 'sqlite', PWCE_STATE_PATH: custom } });
+  await closeUnboundStudio(studio);
+  assert.equal((await readFile(custom)).subarray(0, 16).toString(), 'SQLite format 3\0');
+  await assert.rejects(lstat(sqlite), { code: 'ENOENT' });
+});
+
+test('Studio rejects a dangling SQLite file symlink without creating its target', { skip: process.platform === 'win32' }, async t => {
+  const { root, folder, start, legacy, sqlite } = await studioStartupFixture(t);
+  const alias = join(root, 'explicit-alias.sqlite');
+  const original = JSON.stringify(emptyState());
+  await writeFile(legacy, original);
+  await symlink(sqlite, alias);
+  await assert.rejects(async () => closeUnboundStudio(await start({ env: { PWCE_STATE_PATH: alias } })), { code: 'state_regular_file_required' });
+  assert.equal((await lstat(alias)).isSymbolicLink(), true);
+  assert.deepEqual(await readdir(folder), ['state.json']);
+  assert.equal(await readFile(legacy, 'utf8'), original);
+});
+
+test('Studio rejects unsupported storage names without creating a file or directory', async t => {
+  const { root, folder, start } = await studioStartupFixture(t);
+  const explicit = join(root, 'custom', 'world.sqlite');
+  for (const env of [
+    { PWCE_STORAGE_BACKEND: 'sqltie' },
+    { PWCE_STORAGE_BACKEND: 'sqltie', PWCE_STATE_PATH: explicit }
+  ]) {
+    await assert.rejects(async () => closeUnboundStudio(await start({ env })), { code: 'unsupported_storage_backend' });
+    assert.deepEqual(await readdir(folder), []);
+    await assert.rejects(lstat(dirname(explicit)), { code: 'ENOENT' });
+  }
+});
+
+test('fresh Studio treats blank storage settings as unset and requires a named path for JSON', async t => {
+  const { folder, start, sqlite } = await studioStartupFixture(t);
+  await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: ' ' } }), /JSON rollback requires an explicit PWCE_STATE_PATH/);
+  assert.deepEqual(await readdir(folder), []);
+  const studio = await start({ env: { PWCE_STORAGE_BACKEND: ' ', PWCE_STATE_PATH: ' ' } });
+  await closeUnboundStudio(studio);
+  assert.equal((await readFile(sqlite)).subarray(0, 16).toString(), 'SQLite format 3\0');
+});
+
+test('Studio supports selected migrated SQLite and explicit legacy or rollback JSON', async t => {
+  const { folder, start, legacy, sqlite } = await studioStartupFixture(t);
+  const state = emptyState();
+  state.sites['site.synthetic.retained'] = { siteRef: 'site.synthetic.retained' };
+  await writeFile(legacy, JSON.stringify(state));
+  let studio = await start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: legacy } });
+  assert.ok((await studio.store.load()).sites['site.synthetic.retained']);
+  await closeUnboundStudio(studio);
+  await migrateJSONToSQLite(legacy, sqlite, { offline: true });
+  await assert.rejects(start({ env: {} }), migrationRequired);
+  await assert.rejects(start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: legacy } }), /state_json_already_migrated/);
+  studio = await start({ env: { PWCE_STORAGE_BACKEND: 'sqlite', PWCE_STATE_PATH: sqlite } });
+  assert.ok((await studio.store.load()).sites['site.synthetic.retained']);
+  await closeUnboundStudio(studio);
+  const rollback = join(folder, 'rollback.json');
+  await rollbackSQLiteToJSON(sqlite, rollback, { offline: true });
+  studio = await start({ env: { PWCE_STORAGE_BACKEND: 'json', PWCE_STATE_PATH: rollback } });
+  assert.ok((await studio.store.load()).sites['site.synthetic.retained']);
+  await closeUnboundStudio(studio);
 });
