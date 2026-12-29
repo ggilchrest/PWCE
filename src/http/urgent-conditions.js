@@ -21,9 +21,9 @@ export async function urgentConditionRequest({req,res,pathname,gateway,store,ser
   const left=Date.parse(request.deadline)-Date.now();if(left<=0||left>30000)throw fail('condition_deadline_invalid',422);
   return context;
  };
- const context=current();
+ const context=current(),disclose=service.disclosure?.(request);
  const response=await service.request(request,{principalRef:context.principalRef,assertCurrent:current});
  current(await readState(store, ['worldRef']));if(!validResponse(response))throw fail('condition_response_invalid',500);
  if(Buffer.byteLength(JSON.stringify(response))>urgentConditionContracts.maximumResponseBytes)throw fail('condition_response_limit',500);
- json(res,200,response);return true;
+ disclose?.();json(res,200,response);return true;
 }

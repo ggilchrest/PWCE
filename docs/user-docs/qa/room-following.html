@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QA · Continue a conversation in another room</title><link rel="stylesheet" href="../assets/docs.css"><base target="pwceAcceptanceTarget"></head>
+<body><header class="doc-header"><a href="../manual/index.html">PWCE User Manual</a><span class="doc-meta">Updated 2026-12-23 · Connected Assistant</span></header>
+<main><h1>QA · Continue a conversation in another room</h1>
+<p><a href="../manual/room-following.html">Room walkthrough</a> · <a href="../releases/2026-12-23-room-following.html">Room following release</a></p>
+<h2>Purpose</h2><p>Check who controls each device before and after a move. Confirm that a conversation can move only once and that the receiving room must be ready and private.</p>
+<h2>Preconditions</h2><p>Use two private test sign-ins with permission to manage the same Assistant. Start a short chat in the workshop. Use the hallway as the destination and a simulated location source. Keep real sensors and speakers disconnected.</p>
+<h2>Acceptance criteria</h2><ul class="checklist">
+<li><label><input type="checkbox"> No location is requested before approval.</label></li>
+<li><label><input type="checkbox"> A short visit or conflicting reading leaves the chat in place.</label></li>
+<li><label><input type="checkbox"> A stable change moves the conversation once. The first screen stops accepting input.</label></li>
+<li><label><input type="checkbox"> Neither screen starts the microphone or plays speech automatically.</label></li>
+<li><label><input type="checkbox"> You can cancel the move and use manual handoff.</label></li>
+</ul><h2>Testing instructions</h2>
+<ol class="steps">
+<li><p class="action">On the receiving screen, open <strong>Privacy &amp; devices</strong> in Control. Scroll to <strong>Room following</strong>.</p><p class="expect">Check your profile and room name. Following starts off. You can use the manual controls above it at any time.</p><figure><img src="../assets/screenshots/room-following/room-following-01-off.png" alt="The separate room controls start off."><figcaption>The separate room controls start off.</figcaption></figure></li>
+<li><p class="action">Choose <strong>Receive one automatic move</strong>. Leave this screen open.</p><p class="expect">Check the time limit. You can choose <strong>Stop following</strong> to withdraw.</p><figure><img src="../assets/screenshots/room-following/room-following-02-receive.png" alt="The receiving room waits for approval."><figcaption>The receiving room waits for approval.</figcaption></figure></li>
+<li><p class="action">On the first device, open Daily <strong>Settings</strong>. Use the advanced settings search to find <strong>Continue on another device</strong>. Open that result and scroll to <strong>Room following</strong>. Choose <strong>Refresh rooms</strong> and select the <strong>Receiving room</strong>.</p><p class="expect">Only a ready room on your own account appears. Check your name, both rooms and how long you must stay in each.</p><figure><img src="../assets/screenshots/room-following/room-following-03-select.png" alt="Daily shows the ready room you selected."><figcaption>Daily shows the ready room you selected.</figcaption></figure></li>
+<li><p class="action">Select <strong>Review automatic move</strong>.</p><p class="expect">Check how many recent conversation entries will move. Moving ends the conversation here. The entries still expire at the original time. The move gives the other device no new rights.</p><figure><img src="../assets/screenshots/room-following/room-following-04-review.png" alt="The review shows the entry count and time limit."><figcaption>The review shows the entry count and time limit.</figcaption></figure></li>
+<li><p class="action">If the review is correct, choose <strong>Allow one automatic move</strong>. Leave both screens open. Wait for the first room to be confirmed, then send a simulated reading for the receiving room and keep it current.</p><p class="expect">A brief visit does not move your chat. Your Assistant checks the new location again before moving the conversation.</p><figure><img src="../assets/screenshots/room-following/room-following-05-wait.png" alt="The first room is confirmed before a change can count."><figcaption>The first room is confirmed before a change can count.</figcaption></figure></li>
+<li><p class="action">On the receiving screen, choose <strong>Refresh endpoints &amp; receipts</strong>.</p><p class="expect">Look for <strong>Conversation received</strong>. Open <strong>Conversation</strong> to continue. Start the microphone or speech separately if you want to use them.</p><figure><img src="../assets/screenshots/room-following/room-following-06-receipt.png" alt="The new screen confirms it received the conversation."><figcaption>The new screen confirms it received the conversation.</figcaption></figure></li>
+</ol>
+<h2>Edge cases</h2><ul>
+<li>Try a manual offer, a different account and a busy receiver. None can receive an automatic move.</li>
+<li>Withdraw the offer during the last check or make the destination shared. Confirm no move and no private output.</li>
+<li>Send old, missing and conflicting readings. Disconnect and reconnect the source. Nothing should move without new evidence of a change from the first room.</li>
+<li>Restart both services during a wait. A new review is required. After an interrupted move, check the original receipt before proceeding.</li>
+<li>Repeat at phone width using the keyboard. Scrolling must keep the title readable. The receiving button disappears on a used sign-in.</li>
+</ul>
+<h2 id="connected-devices">Check the room’s devices</h2>
+<p>Use a simulated microphone, speaker, camera and display. Choose the connected test profile. Keep the real devices disconnected.</p>
+<ul class="checklist">
+<li><label><input type="checkbox"> A current device list matches the configured room. A stale list or an unrelated device cannot start a route.</label></li>
+<li><label><input type="checkbox"> A competing camera request takes no picture. An old connection cannot send speech or display a frame after a replacement starts.</label></li>
+<li><label><input type="checkbox"> Dropping the speaker stops the old output. Removing echo control makes the voice limitation clear.</label></li>
+</ul>
+<ol class="steps"><li><p class="action">Run the connected device checks in the <strong>assistant-integrated</strong> profile using the product qualification guide. Compare SCN-002 and SCN-003.</p><p class="expect">The first case uses one device. The next splits the three tasks. Each has one speaker and no late audio.</p></li>
+<li><p class="action">Check SCN-010 after the simulated device owner exits.</p><p class="expect">All four resources can be claimed again. The previous owner cannot write or capture anything. This check uses simulated devices and leaves physical testing open.</p></li></ol>
+<h2>Change history</h2><ul class="history"><li>2026-12-23 — Added <a href="../releases/2026-12-23-connected-devices.html">connected device checks</a>.</li><li>2026-12-23 — Added <a href="../releases/2026-12-23-room-following.html">single-move checks</a> for the local and connected Assistant.</li></ul>
+</main><footer class="doc-footer">PWCE · Updated 2026-12-23</footer></body></html>

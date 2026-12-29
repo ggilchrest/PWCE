@@ -64,6 +64,7 @@ try {
         const coldWarmupMs = performance.now() - coldAt;
         store.checkpoint?.();
         global.gc?.();
+        const initialBytes=(await fs.stat(path)).size;
         const memory = sampleMemory();
         const loopProbe = startEventLoopProbe();
         const writesStart = writeBytes, callsStart = writeCalls, metricsStart = store.metrics?.();
@@ -75,6 +76,12 @@ try {
         memory.stop();
         const memoryStats = memory.summary();
         rows.push({ history, concurrency, workload, samples, subscribers: workload === 'subscribers' ? subscribers : 0, coldWarmupMs: round(coldWarmupMs), ...summarizeRequests(measured, samples), ...memoryStats, peakQueueDepth: tracker.peakQueueDepth, transactionCount: tracker.transactionCount, bytesWritten: metricsStart ? store.metrics().logicalBytesWritten - metricsStart.logicalBytesWritten : writeBytes - writesStart, walAppendBytes: metricsStart ? store.metrics().walAppendBytes - metricsStart.walAppendBytes : null, rowsRead: metricsStart ? store.metrics().rowsRead - metricsStart.rowsRead : null, rowsWritten: metricsStart ? store.metrics().rowsWritten - metricsStart.rowsWritten : null, writeCalls: metricsStart ? store.metrics().commits - metricsStart.commits : writeCalls - callsStart, subscriberDeliveries: subscriberCounter.delivered, eventLoopDelaySamples: loopDelay.samples, eventLoopDelayMaxMs: loopDelay.maxMs === null ? null : round(loopDelay.maxMs) });
+        const warm=rows.at(-1);
+        warm.maxMs=round(measured.latencies.at(-1));
+        warm.rejected=0;
+        warm.initialBytes=initialBytes;
+        warm.finalBytes=(await fs.stat(path)).size;
+        warm.finalWalBytes=backend==='sqlite'?(await fs.stat(path+'-wal')).size:0;
         if (workload === 'gatewayCurrent') {
           await store.transaction(state => { state.sources[common.sourceRef].name = 'synthetic-source-change'; }, { returnState: false }); await drain();
           const changedAt = performance.now(); await execute(-2); await drain();

@@ -1,0 +1,20 @@
+{
+  "bundleId": "pwce-device-topology.bundle.v1",
+  "bundleVersion": "1.0.0",
+  "profileId": "pwce-device-topology.v1",
+  "profileVersion": "1.0.0",
+  "requires": {
+    "bundleId": "pwce-agent-gateway.bundle.v1",
+    "bundleVersion": "1.0.0",
+    "bundleDigest": "32c555ba675b61b4c1ec82245e314a8f6ca537484defbeb48b9fe1b6bdf4e2e2"
+  },
+  "property": "device.topology",
+  "purpose": "physicalInventory",
+  "maxAgeMs": 30000,
+  "operations": [
+    "context.query"
+  ],
+  "sourceLease": "liveGeneration",
+  "authority": "none",
+  "media": "none"
+}

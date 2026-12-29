@@ -1,12 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { open, readFile, rename, link, unlink, lstat, mkdir } from 'node:fs/promises';
-import { dirname, resolve, basename, join } from 'node:path';
-import { SQLiteStateStore, SQLITE_SCHEMA_VERSION } from './sqlite-state-store.js';
-import { migrateState } from './state-store.js';
-import { canonicalize } from '../contract-foundation/canonical-json.js';
-import { integrityValue } from '../contract-foundation/contract-foundation.js';
+import {createHash,randomUUID} from 'node:crypto';
+import {readFile,link,unlink} from 'node:fs/promises';
+import {SQLiteStateStore,SQLITE_SCHEMA_VERSION} from './sqlite-state-store.js';
+import {migrateState} from './state-store.js';
+import {canonicalize} from '../contract-foundation/canonical-json.js';
+import {integrityValue} from '../contract-foundation/contract-foundation.js';
+import {restoreSQLiteState} from './sqlite-restore.js';
+import {fail,json,info,regular,paths,syncParent,writeNew,sameFile,unchanged,requireBytes,seal,marker,absent} from './storage-publication.js';
 
-const fail = code => Object.assign(new Error(code), { code });
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = state => sha(canonicalize(state));
 const maps = ['sites','sources','entities','idempotencyKeys','projections','actions','approvals'];
@@ -40,19 +40,6 @@ export function validateMigrationState(input) {
   return state;
 }
 
-async function syncDirectory(path) { const fd = await open(dirname(path), 'r'); try { await fd.sync(); } finally { await fd.close(); } }
-async function writeExclusive(path, bytes) {
-  const fd = await open(path, 'wx', 0o600);
-  try { await fd.writeFile(bytes); await fd.sync(); } finally { await fd.close(); }
-  await syncDirectory(path);
-}
-async function writeReceipt(path, value) {
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  await writeExclusive(temporary, JSON.stringify(value, null, 2) + '\n');
-  await rename(temporary, path); await syncDirectory(path);
-}
-async function regular(path) { const stat = await lstat(path); if (!stat.isFile() || stat.isSymbolicLink()) throw fail('migration_regular_file_required'); }
-async function present(path) { try { await lstat(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } }
 function counts(state) { return Object.fromEntries([...maps,'observations','audit'].map(key => [key, Object.keys(state[key]).length])); }
 async function checkDatabase(path, expected) {
   const store = new SQLiteStateStore({ path });
@@ -63,94 +50,171 @@ async function checkDatabase(path, expected) {
   } finally { await store.close({ checkpoint: true }); }
 }
 
-// Source and destination are operator-selected offline paths. An independent
-// SQLite control store serializes jobs and recovers its dead process owner via
-// SQLite's own locking; a JSON marker fences writes from current legacy code.
-export async function migrateJSONToSQLite(sourcePath, destinationPath, { offline = false, onPhase = async () => {} } = {}) {
-  if (!offline) throw fail('migration_requires_offline_writer');
-  const source = resolve(sourcePath), destination = resolve(destinationPath);
-  if (source === destination) throw fail('migration_requires_separate_destination');
-  await regular(source); await mkdir(dirname(destination), { recursive: true });
-  const control = new SQLiteStateStore({ path: `${source}.migration-control.sqlite` });
-  const fence = `${source}.migration.lock`;
-  let job;
-  try {
-    // The control store proves this process owns any interrupted source fence.
-    await writeReceipt(fence, { format: 'pwce-json-migration-fence.v1', pid: process.pid });
-    const bytes = await readFile(source), state = validateMigrationState(JSON.parse(bytes));
-    job = (await control.read({ fields: ['migrationJob'] })).migrationJob;
-    if (job && (job.source !== source || job.destination !== destination || job.sourceSha256 !== sha(bytes))) throw fail('migration_job_conflict');
-    if (!job) {
-      if (await present(destination) || await present(`${destination}.migration.json`)) throw fail('migration_destination_exists');
-      const backup = `${destination}.json-backup-${randomUUID()}`;
-      await writeExclusive(backup, bytes);
-      job = { format: 'pwce-json-sqlite-migration.v1', status: 'prepared', source, destination, backup, sourceSchemaVersion: JSON.parse(bytes).schemaVersion ?? 0, sqliteSchemaVersion: SQLITE_SCHEMA_VERSION, sourceSha256: sha(bytes), stateSha256: digest(state), counts: counts(state), capturedAt: new Date().toISOString(), abandonedTemps: [] };
-      await control.transaction(s => { s.migrationJob = job; }, { returnState: false });
-      await onPhase('backup_written');
-    }
-    if (!job.backup.startsWith(`${destination}.json-backup-`)) throw fail('migration_backup_invalid');
-    await regular(job.backup);
-    if (sha(await readFile(job.backup)) !== job.sourceSha256) throw fail('migration_backup_invalid');
-    if (job.stateSha256 !== digest(state)) throw fail('migration_job_conflict');
-    const alreadyComplete = job.status === 'complete';
-    if (!await present(destination)) {
-      if (alreadyComplete) throw fail('migration_destination_missing');
-      if (job.temporary) job.abandonedTemps.push(job.temporary);
-      job.temporary = join(dirname(destination), `${basename(destination)}.import-${randomUUID()}`);
-      await control.transaction(s => { s.migrationJob = job; }, { returnState: false });
-      const candidate = new SQLiteStateStore({ path: job.temporary, state });
-      try { if (!candidate.integrityCheck()) throw fail('migration_database_corrupt'); } finally { await candidate.close({ checkpoint: true }); }
-      await checkDatabase(job.temporary, state);
-      await onPhase('database_validated');
-      const fd = await open(job.temporary, 'r'); try { await fd.sync(); } finally { await fd.close(); }
-      await writeReceipt(`${destination}.migration.json`, job);
-      if (sha(await readFile(source)) !== job.sourceSha256) throw fail('migration_source_changed');
-      await onPhase('before_publish');
-      // Hard-link publication is atomic, same-filesystem and never overwrites.
-      await link(job.temporary, destination); await syncDirectory(destination);
-      await onPhase('linked');
-      await unlink(job.temporary); await syncDirectory(destination);
-      await onPhase('published');
-    }
-    await regular(destination);
-    if (job.temporary && await present(job.temporary)) {
-      if (dirname(job.temporary) !== dirname(destination) || !basename(job.temporary).startsWith(`${basename(destination)}.import-`)) throw fail('migration_temporary_invalid');
-      await regular(job.temporary);
-      const published = await lstat(destination), temporary = await lstat(job.temporary);
-      if (published.dev === temporary.dev && published.ino === temporary.ino) { await unlink(job.temporary); await syncDirectory(destination); }
-    }
-    await checkDatabase(destination, state);
-    job.status = 'complete'; delete job.temporary;
-    await writeReceipt(`${destination}.migration.json`, job);
-    await writeReceipt(`${source}.sqlite-migrated.json`, { format: job.format, destination, stateSha256: job.stateSha256 });
-    await control.transaction(s => { s.migrationJob = job; }, { returnState: false });
-    return { ...job, alreadyComplete };
-  } finally {
-    await control.close();
-    if (await present(fence)) { await unlink(fence); await syncDirectory(fence); }
-  }
+async function save(control,key,job,path){
+ await control.transaction(state=>{state[key]=structuredClone(job);},{returnState:false});
+ await syncParent(path);
 }
 
-// Rollback exports CURRENT acknowledged state, never the pre-cutover snapshot.
-// In particular started/uncertain physical attempts retain their original IDs.
-export async function rollbackSQLiteToJSON(sourcePath, destinationPath, { offline = false } = {}) {
-  if (!offline) throw fail('migration_requires_offline_writer');
-  const source = resolve(sourcePath), destination = resolve(destinationPath);
-  if (source === destination) throw fail('migration_requires_separate_destination');
-  await regular(source);
-  const store = new SQLiteStateStore({ path: source });
-  try {
-    const state = validateMigrationState(await store.load());
-    if (!store.integrityCheck()) throw fail('migration_database_corrupt');
-    const receipt = { format: 'pwce-sqlite-json-rollback.v1', source, destination, stateSha256: digest(state), revision: state.revision, counts: counts(state), capturedAt: new Date().toISOString() };
-    await mkdir(dirname(destination), { recursive: true });
-    if (await present(destination)) {
-      await regular(destination);
-      if (digest(JSON.parse(await readFile(destination, 'utf8'))) !== receipt.stateSha256) throw fail('rollback_destination_conflict');
-    } else await writeExclusive(destination, JSON.stringify(state, null, 2) + '\n');
-    if (digest(JSON.parse(await readFile(destination, 'utf8'))) !== receipt.stateSha256) throw fail('rollback_roundtrip_mismatch');
-    await writeReceipt(`${destination}.rollback.json`, receipt);
-    await writeReceipt(`${source}.rolled-back.json`, receipt);
-    return receipt;
-  } finally { await store.close(); }
+function checkJob(job,source,destination,format){
+ if(job.format!==format||job.source!==source||job.destination!==destination||
+    !/^[a-f0-9-]{36}$/.test(job.jobId)||!/^[a-f0-9]{64}$/.test(job.stateSha256))
+  throw fail('migration_job_conflict');
+}
+
+// The source control store serializes all destinations for this JSON file.
+// The destination uses the same durable, identity-checked publication primitive
+// as isolated restore. Both paths are fenced before a database can appear.
+export async function migrateJSONToSQLite(first,last,{offline=false,onPhase=async()=>{}}={}){
+ if(!offline)throw fail('migration_requires_offline_writer');
+ const {source,destination,sourceFile}=await paths(first,last);
+ const controlPath=source+'.migration-control.sqlite';
+ const control=new SQLiteStateStore({path:controlPath});
+ const manifest=destination+'.migration.json',retired=source+'.sqlite-migrated.json';
+ const format='pwce-json-sqlite-migration.v1';
+ try{
+  let job=(await control.read({fields:['migrationJob']})).migrationJob;
+  const bytes=await readFile(source),state=validateMigrationState(JSON.parse(bytes));
+  const sourceSha256=sha(bytes),stateSha256=digest(state);
+  if(!job){
+   await absent(destination,manifest,destination+'.migration.lock',destination+'-wal',destination+'-shm',
+    destination+'.rolled-back.json',source+'.migration.lock',retired);
+   const jobId=randomUUID();
+   job={format,jobId,status:'preparing',source,destination,sourceFile,backup:destination+'.json-backup-'+jobId,
+    sourceSchemaVersion:JSON.parse(bytes).schemaVersion??0,sqliteSchemaVersion:SQLITE_SCHEMA_VERSION,
+    sourceSha256,stateSha256,counts:counts(state),abandonedTemps:[]};
+   await save(control,'migrationJob',job,controlPath);
+  }else if(!job.jobId){
+   // Keep completed historical v1 receipts readable, but never infer
+   // unpublished file ownership from matching logical data alone.
+   if(job.format!==format||job.status!=='complete'||job.source!==source||job.destination!==destination||
+     job.sourceSha256!==sourceSha256||job.stateSha256!==stateSha256||!job.backup?.startsWith(destination+'.json-backup-'))
+    throw fail('migration_legacy_job_conflict');
+   await requireBytes(job.backup,bytes,'migration_backup_invalid');
+   await regular(destination);await regular(retired);await checkDatabase(destination,state);
+   return {...job,alreadyComplete:true};
+  }
+  checkJob(job,source,destination,format);
+  if(job.sourceSha256!==sourceSha256||job.stateSha256!==stateSha256||
+    job.backup!==destination+'.json-backup-'+job.jobId||!['preparing','prepared','complete'].includes(job.status))
+   throw fail('migration_job_conflict');
+  await sameFile(source,job.sourceFile);
+  const legacy=marker(source,job),candidate=marker(destination,job);
+  const retirement={format,jobId:job.jobId,destination,stateSha256};
+  const checkInputs=async()=>{
+   await sameFile(source,job.sourceFile);
+   await requireBytes(source,bytes,'migration_source_changed');
+   await requireBytes(job.backup,bytes,'migration_backup_invalid');
+  };
+  if(job.status==='complete'){
+   await checkInputs();
+   await requireBytes(manifest,json(job));await requireBytes(retired,json(retirement));
+   if(await info(destination+'.migration.lock')){
+    await candidate.check();await unchanged(destination,job.file);
+   }else{
+    await sameFile(destination,job.file);
+    await checkDatabase(destination,state);
+   }
+   await candidate.release();await legacy.release();
+   return {...job,alreadyComplete:true};
+  }
+  await legacy.hold();await candidate.hold();
+  await onPhase('source_fenced');
+  if(job.status==='preparing'){
+   await absent(destination,manifest);
+   if(!await info(job.backup))await writeNew(job.backup,bytes);
+   await checkInputs();
+   job.status='prepared';
+   await save(control,'migrationJob',job,controlPath);
+   await onPhase('backup_written');
+  }
+  await checkInputs();
+  job.file=await restoreSQLiteState(destination,state,{backupSha256:sourceSha256,stateSha256,
+   onPhase:async phase=>{
+    if(phase==='complete')return;
+    await onPhase(phase==='alias_removed'?'published':phase);
+    await legacy.check();await candidate.check();await checkInputs();
+   }});
+  job.status='complete';
+  await seal(manifest,job);await onPhase('receipt_written');
+  await checkInputs();await unchanged(destination,job.file);
+  await seal(retired,retirement);await onPhase('source_retired');
+  await legacy.check();await candidate.check();
+  await checkInputs();await unchanged(destination,job.file);
+  await save(control,'migrationJob',job,controlPath);
+  await onPhase('complete');
+  await requireBytes(retired,json(retirement));await requireBytes(manifest,json(job));
+  await unchanged(destination,job.file);
+  await candidate.release();await legacy.release();
+  return {...job,alreadyComplete:false};
+ }finally{await control.close();}
+}
+
+// An interrupted rollback never exposes a partially written JSON store.
+// The old writer is retired only after the new state and receipt are durable.
+// A later SQLite write requires a different destination and a new export.
+export async function rollbackSQLiteToJSON(first,last,{offline=false,onPhase=async()=>{}}={}){
+ if(!offline)throw fail('migration_requires_offline_writer');
+ const {source,sourceFile,destination}=await paths(first,last);
+ const controlPath=destination+'.rollback-control.sqlite';
+ const control=new SQLiteStateStore({path:controlPath});
+ const format='pwce-sqlite-json-rollback.v1';
+ const receipt=destination+'.rollback.json',retired=source+'.rolled-back.json';
+ let store;
+ try{
+  let job=(await control.read({fields:['rollbackJob']})).rollbackJob;
+  if(job){
+   checkJob(job,source,destination,format);
+   await sameFile(source,job.sourceFile);
+   if(await info(retired)){
+    await requireBytes(retired,json(job));await requireBytes(receipt,json(job));
+    await unchanged(destination,job.file);
+    await marker(destination,job).release();
+    return job;
+   }
+  }else await absent(destination,receipt,destination+'.migration.lock',destination+'.sqlite-migrated.json');
+  store=new SQLiteStateStore({path:source});
+  const state=validateMigrationState(await store.load());
+  if(!store.integrityCheck())throw fail('migration_database_corrupt');
+  const stateSha256=digest(state),bytes=json(state);
+  if(!job){
+   job={format,jobId:randomUUID(),source,sourceFile,destination,stateSha256,revision:state.revision,
+     counts:counts(state),capturedAt:new Date().toISOString()};
+   await save(control,'rollbackJob',job,controlPath);
+  }
+  if(job.revision!==state.revision||job.stateSha256!==stateSha256)throw fail('rollback_source_changed');
+  const pending=marker(destination,job),stage=destination+'.rollback-'+job.jobId;
+  await pending.hold();
+  await onPhase('rollback_prepared');
+  if(!job.file){
+   await absent(destination);
+   if(!await info(stage))await writeNew(stage,bytes);
+   await requireBytes(stage,bytes,'rollback_roundtrip_mismatch');
+   if(digest(JSON.parse(await readFile(stage,'utf8')))!==stateSha256)throw fail('rollback_roundtrip_mismatch');
+   job.file={...await regular(stage),fileSha256:sha(bytes)};
+   await save(control,'rollbackJob',job,controlPath);
+   await onPhase('rollback_validated');
+  }
+  await pending.check();
+  if(!await info(destination)){
+   await unchanged(stage,job.file);
+   await link(stage,destination);await syncParent(destination);
+   await onPhase('rollback_linked');
+  }
+  if(await info(stage)){
+   await unchanged(destination,job.file,2);await unchanged(stage,job.file,2);
+   await unlink(stage);await syncParent(stage);
+  }
+  await unchanged(destination,job.file);
+  await onPhase('rollback_published');
+  await pending.check();await unchanged(destination,job.file);
+  await seal(receipt,job);await onPhase('rollback_receipt');
+  await sameFile(source,job.sourceFile);await requireBytes(receipt,json(job));
+  await unchanged(destination,job.file);
+  if(digest(await store.load())!==job.stateSha256)throw fail('rollback_source_changed');
+  await seal(retired,job);await onPhase('rollback_retired');
+  await requireBytes(retired,json(job));await unchanged(destination,job.file);
+  await store.close();store=undefined;
+  await pending.release();await onPhase('rollback_complete');
+  return job;
+ }finally{try{await store?.close();}finally{await control.close();}}
 }

@@ -35,3 +35,61 @@ test('closed review rejects restart and bind failure releases custody for a late
  const f=await fixture(t);const review=await createIncidentReview({directory:f.directory,generateClip:fakeClip});await review.close();await assert.rejects(review.start(),/invalid/);
  const {createServer}=await import('node:net');const occupied=createServer();await new Promise(r=>occupied.listen(0,'127.0.0.1',r));t.after(()=>occupied.close());const next=await createIncidentReview({directory:f.directory});await assert.rejects(next.start({port:occupied.address().port}),/EADDRINUSE/);const again=await createIncidentReview({directory:f.directory});await again.close();
 });
+
+test('Studio quantifies missing clip edges and never assigns a duration to stills or expired evidence',
+ {skip:!process.env.PLAYWRIGHT_MODULE,timeout:60000},async t=>{
+ const f=await fixture(t);
+ const review=await createIncidentReview({directory:f.directory,generateClip:fakeClip});
+ t.after(()=>review.close());
+ const {base}=await review.start(),cookie=await login(review,base);
+ const {chromium}=await import(process.env.PLAYWRIGHT_MODULE);
+ const browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL??'chrome'});
+ t.after(()=>browser.close());
+ const page=await browser.newPage({viewport:{width:1440,height:900},permissions:[]});
+ const [name,value]=cookie.split('=');
+ await page.context().addCookies([{name,value,url:base}]);
+ await page.route('**/*',route=>route.request().url().startsWith(base+'/')?route.continue():route.abort());
+ await page.goto(base+'/incidents.html');
+ const refresh=page.getByRole('button',{name:'Refresh incidents'});
+ await refresh.click();
+ const cards=page.locator('#incident-list article');
+ const partial=cards.filter({hasText:'synthetic.partial'});
+ await partial.waitFor();
+ assert.match(await partial.innerText(),/first 30 seconds/i);
+ assert.equal(await cards.getByText('Missing time',{exact:true}).count(),1);
+ assert.equal(await partial.getByText('First 30 seconds',{exact:true}).count(),1);
+ assert.doesNotMatch(await partial.innerText(),/requested120|first30/);
+ assert.match(await partial.innerText(),/pre-roll/);
+ assert.equal(await page.locator('video').count(),0);
+ // Vary clip boundaries in a disposable UI response only. The stored review
+ // and authenticated media are unchanged. Never fetch the stub media.
+ await page.route('**/api/incidents?siteRef=*',async route=>{
+  const response=await route.fetch(),json=await response.json();
+  const item=json.incidents.find(i=>i.eventClass==='synthetic.partial');
+  item.media.actualStart=new Date(Date.parse(item.windowStart)+250).toISOString();
+  item.media.actualEnd=new Date(Date.parse(item.windowEnd)-1500).toISOString();
+  const full=json.incidents.find(i=>i.eventClass==='synthetic.full');
+  full.media.mime='image/png';full.media.actualEnd=full.media.actualStart;
+  await route.fulfill({response,json});
+ });
+ await page.setViewportSize({width:390,height:844});
+ await refresh.click();
+ await partial.getByText('First 0.25 seconds and last 1.5 seconds',{exact:true}).waitFor();
+ assert.equal(await cards.getByText('Missing time',{exact:true}).count(),1);
+ assert.equal(await cards.getByText('Still image taken',{exact:true}).count(),1);
+ for(const width of [390,320,540,768,1440]){
+  await page.setViewportSize({width,height:844});
+  const fit=await page.evaluate(()=>{
+   const site=document.getElementById('incident-site');
+   const card=site.closest('section');
+   const links=[...document.querySelectorAll('.topbar a')];
+   return document.documentElement.scrollWidth<=innerWidth &&
+     site.getBoundingClientRect().right<=card.getBoundingClientRect().right &&
+     links.every(link=>link.getClientRects().length===1);
+  });
+  assert.ok(fit,'Site and navigation must fit at '+width+'px');
+ }
+ await page.getByRole('button',{name:'Hide evidence'}).click();
+ assert.equal(await cards.count(),0);
+ assert.equal(review.studio.host.status().enabled,false);
+});

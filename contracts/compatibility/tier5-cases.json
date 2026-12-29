@@ -1,0 +1,211 @@
+{
+  "schemaVersion": "1.0.0",
+  "profileId": "pwce-agent-gateway.v1",
+  "profileVersion": "1.0.0",
+  "targets": [
+    "fixture",
+    "authenticated"
+  ],
+  "cases": [
+    {
+      "operation": "context.getPreparedInputs",
+      "caseId": "prepared",
+      "expected": "bounded-personal-scope"
+    },
+    {
+      "operation": "context.getPreparedInputs",
+      "caseId": "withdraw",
+      "expected": "withheld-after-revocation"
+    },
+    {
+      "operation": "context.query",
+      "caseId": "current",
+      "expected": "qualified-site-and-value"
+    },
+    {
+      "operation": "context.query",
+      "caseId": "history",
+      "expected": "ordered-inclusive-history"
+    },
+    {
+      "operation": "context.query",
+      "caseId": "as-of",
+      "expected": "historical-instant"
+    },
+    {
+      "operation": "context.query",
+      "caseId": "explain",
+      "expected": "evidence-and-contradictions"
+    },
+    {
+      "operation": "context.query",
+      "caseId": "search",
+      "expected": "limited-catalog"
+    },
+    {
+      "operation": "context.query",
+      "caseId": "conflict",
+      "expected": "conflicted-not-current"
+    },
+    {
+      "operation": "context.query",
+      "caseId": "stale-page",
+      "expected": "restart-required"
+    },
+    {
+      "operation": "context.query",
+      "caseId": "outside",
+      "expected": "denied-site"
+    },
+    {
+      "operation": "evidence.get",
+      "caseId": "basis",
+      "expected": "exact-observation"
+    },
+    {
+      "operation": "evidence.get",
+      "caseId": "outside",
+      "expected": "withheld-evidence"
+    },
+    {
+      "operation": "events.subscribe",
+      "caseId": "join",
+      "expected": "replay-to-live"
+    },
+    {
+      "operation": "events.subscribe",
+      "caseId": "duplicate",
+      "expected": "no-duplicate-delivery"
+    },
+    {
+      "operation": "events.subscribe",
+      "caseId": "invalid",
+      "expected": "resync-required"
+    },
+    {
+      "operation": "events.subscribe",
+      "caseId": "disconnect",
+      "expected": "retired-cache"
+    },
+    {
+      "operation": "authority.evaluate",
+      "caseId": "decision",
+      "expected": "applicable-decision"
+    },
+    {
+      "operation": "authority.evaluate",
+      "caseId": "preview",
+      "expected": "no-consumption-no-effect"
+    },
+    {
+      "operation": "authority.authorizeDispatch",
+      "caseId": "admit",
+      "expected": "trusted-exact-admission"
+    },
+    {
+      "operation": "authority.authorizeDispatch",
+      "caseId": "ordinary",
+      "expected": "no-ordinary-admission"
+    },
+    {
+      "operation": "authority.authorizeDispatch",
+      "caseId": "changed",
+      "expected": "no-changed-scope-admission"
+    },
+    {
+      "operation": "authority.getGrants",
+      "caseId": "scoped",
+      "expected": "grants-and-revision"
+    },
+    {
+      "operation": "authority.getGrants",
+      "caseId": "revoked",
+      "expected": "retired-context"
+    },
+    {
+      "operation": "capabilities.getSnapshot",
+      "caseId": "snapshot",
+      "expected": "bound-and-expiring"
+    },
+    {
+      "operation": "capabilities.getSnapshot",
+      "caseId": "stale",
+      "expected": "no-stale-admission"
+    },
+    {
+      "operation": "capabilities.invoke",
+      "caseId": "approved",
+      "expected": "one-contact"
+    },
+    {
+      "operation": "capabilities.invoke",
+      "caseId": "replay",
+      "expected": "one-contact-after-replay"
+    },
+    {
+      "operation": "capabilities.invoke",
+      "caseId": "changed",
+      "expected": "idempotency-conflict"
+    },
+    {
+      "operation": "capabilities.invoke",
+      "caseId": "lost",
+      "expected": "one-contact-after-response-loss"
+    },
+    {
+      "operation": "capabilities.getInvocation",
+      "caseId": "restart",
+      "expected": "durable-original"
+    },
+    {
+      "operation": "capabilities.getInvocation",
+      "caseId": "outside",
+      "expected": "foreign-status-withheld"
+    },
+    {
+      "operation": "capabilities.getInvocation",
+      "caseId": "uncertain",
+      "expected": "no-new-contact"
+    },
+    {
+      "operation": "trace.publish",
+      "caseId": "bounded",
+      "expected": "correlated-count"
+    },
+    {
+      "operation": "trace.publish",
+      "caseId": "many",
+      "expected": "over-count-rejected"
+    },
+    {
+      "operation": "trace.publish",
+      "caseId": "large",
+      "expected": "over-bytes-rejected"
+    },
+    {
+      "operation": "trace.publish",
+      "caseId": "shape",
+      "expected": "unknown-fields-withheld"
+    },
+    {
+      "operation": "health.get",
+      "caseId": "scoped",
+      "expected": "scoped-source-counts"
+    },
+    {
+      "operation": "health.get",
+      "caseId": "missing",
+      "expected": "unavailable-source"
+    },
+    {
+      "operation": "health.get",
+      "caseId": "offline",
+      "expected": "unavailable-transport"
+    },
+    {
+      "operation": "health.get",
+      "caseId": "optional",
+      "expected": "unnegotiated-profile"
+    }
+  ]
+}

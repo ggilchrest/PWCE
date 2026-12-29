@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Keep control when a connection drops</title><link rel="stylesheet" href="../assets/docs.css"></head>
+<body><header class="doc-header"><a href="index.html">PWCE release notes</a><span class="doc-meta">2026-12-23 · Connected Assistant</span></header>
+<main><h1>Keep control when a connection drops</h1>
+<h2>What changed</h2><p>A connected Assistant can check the current list of devices for a room. If you lose a reply to a light request, you can check the original result in the same tab. Keep the request ID even if the device or action list is unavailable.</p>
+<h2>Why it matters</h2><p>You can check which room is ready without opening a camera. You can also find out whether your request succeeded without sending it twice.</p>
+<h2>What to test</h2><ul>
+<li><a href="../qa/room-following.html#connected-devices">Room device checks</a> — Disconnect a simulated speaker and try to use a camera that is already busy.</li>
+<li><a href="../qa/inspect-local-context.html#connected-actions">Original action checks</a> — Lose the reply after the light receives the request. Reconnect and check that it ran once.</li>
+</ul>
+<h2>Where to read more</h2><p><a href="../manual/room-following.html#connected-devices">Check the devices for your room</a> · <a href="../manual/inspect-local-context.html#connected-actions">Check a light request after a lost reply</a></p>
+<h2>Screenshots updated</h2><ul>
+<li><a href="../assets/screenshots/inspect-local-context/connected-actions-01-unconfirmed.png">connected-actions-01-unconfirmed.png</a> shows the retained ID while the result is unknown.</li>
+<li><a href="../assets/screenshots/inspect-local-context/connected-actions-02-result.png">connected-actions-02-result.png</a> shows a confirmed read of the same attempt.</li>
+</ul><p>The room controls look the same. These checks use a simulated connection and test devices.</p></main></body></html>

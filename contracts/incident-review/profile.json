@@ -1,0 +1,32 @@
+{
+  "profileId": "pwce-incident-review.v1",
+  "profileVersion": "1.0.0",
+  "bundleId": "pwce-incident-review.bundle.v1",
+  "bundleVersion": "1.0.0",
+  "routes": {
+    "bundle": "/gateway/v1/incidents/review/bundle",
+    "current": "/gateway/v1/incidents/review/current"
+  },
+  "operations": [
+    "incident.review.current"
+  ],
+  "requires": {
+    "bundleId": "pwce-incident-evidence.bundle.v1",
+    "bundleDigest": "04a53ca17bcfa9b37d6863c0612675cb590ea48e1c5b2228b498a716cb54cfc4"
+  },
+  "authentication": {
+    "contractHeader": "X-PWCE-Review-Contract",
+    "agentBearerRequired": true,
+    "authorityContextRequired": true,
+    "scopedSiteRequired": true
+  },
+  "maximumRequestBytes": 8192,
+  "maximumResponseBytes": 1024,
+  "maximumReviewMs": 2500,
+  "semantics": {
+    "view": "Use the same authority, world, site, Assistant, endpoint, audience and ordered participants as the original list of up to twenty incidents.",
+    "comparison": "metadataDigest is the SHA-256 hex digest of the UTF-8 JSON.stringify serialization of the incident evidence v1 list's incidents array in received order. Withhold any changed or invalid view.",
+    "time": "Subtract elapsed request time from validForMs. Never keep a view past the earliest local, authority, request, evidence or review deadline. Every media request still requires separate authorization.",
+    "access": "No new capture, retry, grant, media or incident content is provided. Refuse when this extension is unavailable. Existing v1 readers remain independent."
+  }
+}

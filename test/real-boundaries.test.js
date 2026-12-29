@@ -43,7 +43,9 @@ test("Home Assistant WebSocket boundary authenticates, subscribes, and normalize
   await Promise.resolve();
   await socket.onmessage({ data: JSON.stringify({ type: "auth_required" }) });
   await socket.onmessage({ data: JSON.stringify({ type: "auth_ok", ha_version: "2026.8" }) });
-  await socket.onmessage({ data: JSON.stringify({ type: "event", event: { event_type: "state_changed", data: { new_state: { entity_id: "light.kitchen", state: "on", last_updated: "2026-09-06T12:00:00Z", attributes: {} } } } }) });
+  assert.equal(statuses.at(-1).status, "connecting");
+  await socket.onmessage({ data: JSON.stringify({ type: "result", id: sent[1].id, success: true }) });
+  await socket.onmessage({ data: JSON.stringify({ type: "event", id: sent[1].id, event: { event_type: "state_changed", data: { new_state: { entity_id: "light.kitchen", state: "on", last_updated: "2026-09-06T12:00:00Z", attributes: {} } } } }) });
   assert.equal((await connected).status, "online");
   assert.equal(sent[0].access_token, "transient-token");
   assert.equal(sent[1].type, "subscribe_events");
@@ -61,10 +63,12 @@ test("Home Assistant WebSocket rejects pre-auth close and ignores stale socket s
   await Promise.resolve();
   await sockets[0].onmessage({ data: JSON.stringify({ type: "auth_required" }) });
   await sockets[0].onmessage({ data: JSON.stringify({ type: "auth_ok" }) });
+  await sockets[0].onmessage({ data: JSON.stringify({ type: "result", id: 1, success: true }) });
   await first;
+  const staleClose = sockets[0].onclose;
   const second = adapter.subscribeStateChanges(async () => {});
   await Promise.resolve();
-  sockets[0].onclose();
+  staleClose();
   assert.equal(statuses.at(-1).status, "connecting");
   sockets[1].onclose();
   await assert.rejects(second, /closed before authentication/);
@@ -111,8 +115,9 @@ test("Home Assistant WebSocket reports rejected event subscriptions", async () =
   await Promise.resolve();
   await socket.onmessage({ data: JSON.stringify({ type: "auth_required" }) });
   await socket.onmessage({ data: JSON.stringify({ type: "auth_ok" }) });
-  await pending;
+  const rejected = assert.rejects(pending, /subscription failed/);
   await socket.onmessage({ data: JSON.stringify({ id: sent[1].id, type: "result", success: false, error: { code: "not_allowed" } }) });
+  await rejected;
   assert.equal(statuses.at(-1).reason, "websocket_subscription_failed");
 });
 

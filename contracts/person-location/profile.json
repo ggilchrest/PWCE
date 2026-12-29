@@ -1,0 +1,24 @@
+{
+  "bundleId": "pwce-person-location.bundle.v1",
+  "bundleVersion": "1.0.0",
+  "profileId": "pwce-person-location.v1",
+  "profileVersion": "1.0.0",
+  "requires": {
+    "bundleId": "pwce-object-assistance.bundle.v1",
+    "bundleVersion": "1.0.1",
+    "bundleDigest": "d0feefda7aac62880225671badbb4b3aeb957781016e71c9f65ee51396fa6405"
+  },
+  "property": "person.currentLocation",
+  "purpose": "roomFollowing",
+  "maxAgeMs": 60000,
+  "operations": [
+    "context.query",
+    "watch.create",
+    "watch.check",
+    "watch.renew",
+    "watch.release"
+  ],
+  "confidenceMeaning": "associationProbability",
+  "sourceLease": "liveGeneration",
+  "requiresProjectionRevision": true
+}

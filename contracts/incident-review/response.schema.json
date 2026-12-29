@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pwce.local/contracts/incident-review-response-1.0.0.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "profileId",
+    "profileVersion",
+    "metadataDigest",
+    "validForMs",
+    "mediaAllowed"
+  ],
+  "properties": {
+    "profileId": {
+      "const": "pwce-incident-review.v1"
+    },
+    "profileVersion": {
+      "const": "1.0.0"
+    },
+    "metadataDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "validForMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2500
+    },
+    "mediaAllowed": {
+      "type": "boolean"
+    }
+  }
+}

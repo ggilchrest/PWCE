@@ -44,3 +44,33 @@ for(const [name,change,code] of [
  const f=await fixture(t),gate=f.hold(),pending=f.read();await gate.waiting;await change(f);gate.release();await assert.rejects(pending,error=>error.code===code);
  const state=await f.store.load();assert.deepEqual(state.actions,{});assert.deepEqual(state.approvals,{});
 });
+
+test('new read scopes cannot advertise revoked or other-site permission and old snapshot IDs never revive',async t=>{
+  const f=await fixture(t);
+  const active=await f.read({operation:'capabilities.getSnapshot'});
+  assert.equal(active.availability,'configured');
+  assert.equal(active.capabilities.length,1);
+  f.actions.registerGrant({...f.grant,siteRefs:['home.two']});
+  await assert.rejects(f.read(),{code:'authority_context_invalidated'});
+  f.reissue(['home.one']);
+  const first=await f.read();
+  assert.deepEqual(first.siteRefs,[]);
+  assert.deepEqual(first.capabilityRefs,[]);
+  const unavailable=await f.read({operation:'capabilities.getSnapshot'});
+  assert.equal(unavailable.availability,'none');
+  assert.deepEqual(unavailable.capabilities,[]);
+  await assert.rejects(f.read({operation:'capabilities.getSnapshot',snapshotRef:active.snapshotRef}),{code:'snapshot_unavailable'});
+  f.reissue(['home.two']);
+  const next=await f.read({operation:'capabilities.getSnapshot'});
+  assert.equal(next.availability,'configured');assert.equal(next.capabilities.length,1);
+  f.actions.registerGrant({...f.grant,capabilityRefs:[]});
+  f.reissue(['home.two']);
+  const revoked=await f.read({operation:'capabilities.getSnapshot'});
+  assert.equal(revoked.availability,'none');assert.deepEqual(revoked.capabilities,[]);
+  f.actions.registerGrant(f.grant);
+  f.reissue(['home.one']);
+  const restored=await f.read({operation:'capabilities.getSnapshot'});
+  assert.equal(restored.availability,'configured');
+  assert.notEqual(restored.snapshotRef,active.snapshotRef);
+  assert.deepEqual((await f.store.load()).actions,{});
+});

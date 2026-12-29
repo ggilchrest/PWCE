@@ -10,10 +10,13 @@ import { getCurrent, getCurrentAggregate } from "../domain/observation-service.j
 import { queryHistory, explainCurrent } from "../domain/query-service.js";
 import { createStudioService } from "../studio/studio-service.js";
 import { createStudioAuthService, createStudioSessionRegistry, getStudioContext, isAllowedStudioOrigin, parseCookies } from "./studio-auth.js";
+import {prepareProjectionInputs} from '../domain/projection-inputs.js';
+import {prepareConditionSource} from "../conditions/condition-source.js";
 import { createGatewayHttpBinding } from "./gateway-server.js";
 import { MAX_TRANSPORT_BYTES, readJsonObjectBody, requireJsonContentType } from "./json-body.js";
 import { BasicAgent } from "../agent/basic-agent.js";
 import { SECURITY_HEADERS } from "./security-headers.js";
+import {createIncidentReviewCheck} from './incident-review.js';
 import {recordIncidentAccess,withIncidentAccessAudit} from "../incidents/access-audit.js";
 import {recordingRuntimeView} from '../incidents/recording-runtime-view.js';
 import {RecordingPolicyService} from '../incidents/recording-policy.js';
@@ -181,11 +184,23 @@ export async function listAuthorizedSites({ store, siteRefs }) {
   return siteRefs.map((siteRef) => ({ siteRef, name: state.sites[siteRef]?.name ?? siteRef, sources: Object.values(state.sources).filter((source) => source.siteRef === siteRef).map((source) => ({ sourceRef: source.sourceRef, status: source.status, lastStatusReason: source.lastStatusReason ?? null })) }));
 }
 
-export async function createStudioHttpServer({ env = process.env, store, service, incidents = null, incidentMediaPrincipals = [], recordingPolicySource = null, recordingRuntime = null } = {}) {
+export async function createStudioHttpServer({ env = process.env, store, service, conditionSource, projectionSources, objectProfile, incidents = null, incidentMediaPrincipals = [], recordingPolicySource = null, recordingRuntime = null } = {}) {
   const effectiveStore = store ?? createConfiguredStudioStore(env);
+  let effectiveService,source,projections,objects,gatewayBinding,retiring;
+  const retire=()=>{
+    if(retiring)return retiring;
+    const drain=source?.stop(),objectStop=objects?.close(),projectionStop=projections?.close();
+    gatewayBinding?.gateway.close?.();
+    return retiring=(async()=>{
+      const settled=await Promise.allSettled([drain,objectStop,projectionStop,Promise.resolve().then(()=>effectiveService?.stop?.())]);
+      if(!store)await effectiveStore.close?.();
+      if(settled.some(row=>row.status==='rejected'))throw Error('studio_shutdown_incomplete');
+    })();
+  };
   try {
-  const effectiveService = service ?? await createStudioService({ store: effectiveStore, env });
+  effectiveService = service ?? await createStudioService({ store: effectiveStore, env });
   const sessions = createStudioSessionRegistry();
+  const incidentView = createIncidentReviewCheck();
   const studioAuth = createStudioAuthService({ store: effectiveStore });
   if (recordingPolicySource && recordingPolicySource.store !== effectiveStore) throw new Error('Recording policies must use the current Studio store');
   const recordingPolicies = recordingPolicySource ?? new RecordingPolicyService({store: effectiveStore});
@@ -201,7 +216,17 @@ export async function createStudioHttpServer({ env = process.env, store, service
   const gatewaySiteRefs = (env.PWCE_GATEWAY_SITE_REFS ?? effectiveService.siteRefs.join(",")).split(",").filter(Boolean);
   const dispatcherToken = env.PWCE_GATEWAY_DISPATCHER_TOKEN ?? null;
   if (dispatcherToken !== null && [configuredStudioToken, configuredPassword, ...(configuredRecoveryCodes ?? [])].includes(dispatcherToken)) throw new Error('trusted dispatcher credential must be distinct from Studio credentials');
-  const gatewayBinding = createGatewayHttpBinding({ incidents, incidentMediaPrincipals, dispatcherToken, store: effectiveStore, token: env.PWCE_GATEWAY_TOKEN ?? null, principalRef: gatewayPrincipalRef, siteRefs: gatewaySiteRefs, actionService: effectiveService.actionService });
+  source=await prepareConditionSource(effectiveStore,effectiveService.siteRefs,conditionSource);
+  if(objectProfile!=null&&objectProfile.enabled!==false){
+    const fields=['enabled','profileRef','recipientRef','authorize','inventory','capture','identify'];
+    if(objectProfile.enabled!==true||Object.keys(objectProfile).some(k=>!fields.includes(k))||
+        !env.PWCE_GATEWAY_TOKEN||typeof objectProfile.authorize!=='function'||
+        ['inventory','capture','identify'].some(k=>objectProfile[k]!==undefined&&typeof objectProfile[k]!=='function')||
+        !!objectProfile.capture!==!!objectProfile.inventory)throw Error('object_configuration_invalid');
+    const {ObjectAssistance}=await import('../objects/object-service.js');
+    objects=new ObjectAssistance({...objectProfile,store:effectiveStore,readOnly:!dispatcherToken});
+  }
+  gatewayBinding = createGatewayHttpBinding({ objects, conditions:source?.conditions??null, incidents, incidentMediaPrincipals, dispatcherToken, store: effectiveStore, token: env.PWCE_GATEWAY_TOKEN ?? null, principalRef: gatewayPrincipalRef, siteRefs: gatewaySiteRefs, actionService: effectiveService.actionService });
   if (effectiveService.actionService) {
     effectiveService.actionService.registerGrant({ principalRef: "principal.studio", siteRefs: [effectiveService.siteRef], capabilityRefs: ["home.light.set_level"] });
     if (env.PWCE_GATEWAY_TOKEN) effectiveService.actionService.registerGrant({ principalRef: gatewayPrincipalRef, siteRefs: [effectiveService.siteRef], capabilityRefs: ["home.light.set_level"] });
@@ -282,33 +307,84 @@ export async function createStudioHttpServer({ env = process.env, store, service
             if(!configuredStudioToken&&!await studioAuth.hasAccount())throw fail('incident_authentication_required',403);
             const siteRef=audit.siteRef;
             const current=()=>{const fresh=requireCurrentReview(siteRef);audit.authority=fresh;if(['media','retry'].includes(audit.operation)&&!incidentMediaPrincipals.includes(fresh.principalRef))throw fail('incident_media_permission_required',403);return fresh;};
+            const view=()=>{
+              if(!effectiveService.siteRefs.includes(siteRef))throw fail('scope_denied',403);
+              return incidentView({identity:current(),cookie:cookies.pwce_studio_session,siteRef,
+                mediaPrincipals:incidentMediaPrincipals,incidents});
+            };
+            const compare=revision=>{
+              if(typeof revision!=='string'||!/^([a-f0-9]{64})$/.test(revision))throw fail('invalid_request',422);
+              const {review}=view();
+              if(!review.validForMs||revision!==review.revision)throw fail('incident_review_changed',409);
+              return review.validForMs;
+            };
             requireSite(siteRef);current();
+            if(!effectiveService.siteRefs.includes(siteRef))throw fail('scope_denied',403);
             if(req.method==='GET'&&url.pathname==='/api/incidents'){
               audit.operation='list';incidents.list([siteRef]);
-              await admit();current();return authorizedJson(res,200,{...incidents.status(),incidents:incidents.list([siteRef])});
+              await admit();return authorizedJson(res,200,{...incidents.status(),...view()});
             }
+            if(req.method==='POST'&&url.pathname==='/api/incidents/current'){
+              audit.operation='get';
+              requireJsonContentType(req);
+              const body=await readJsonObjectBody(req,512);
+              if(Object.keys(body).length!==1)throw fail('invalid_request',422);
+              // No metadata, media or new authority is provided at this
+              // heartbeat. Only disclosures write admission audit records.
+              const validForMs=compare(body.revision);
+              return authorizedJson(res,200,{current:true,validForMs});
+            }
+            const revision=req.headers['x-pwce-review-revision'];
+            const recheck=()=>{
+              current();
+              if(!effectiveService.siteRefs.includes(siteRef))throw fail('scope_denied',403);
+              if(revision!==undefined)compare(revision);
+            };
             const match=/^\/api\/incidents\/(pwce%3Aincident%3A[a-f0-9-]+)\/(media|retry)$/i.exec(url.pathname);
             if(!match)throw fail('incident_not_found',404);
             const evidenceRef=decodeURIComponent(match[1]);Object.assign(audit,{evidenceRef,operation:match[2]});
             if(!incidentMediaPrincipals.includes(studioContext.principalRef))throw fail('incident_media_permission_required',403);
             if(match[2]==='retry'&&req.method==='POST'){
               requireJsonContentType(req);const body=await readJsonObjectBody(req,1024);if(Object.keys(body).length)throw fail('invalid_request',422);
-              current();await admit();current();return authorizedJson(res,200,incidents.retry(evidenceRef,[siteRef]));
+              recheck();await admit();recheck();return authorizedJson(res,200,incidents.retry(evidenceRef,[siteRef]));
             }
             if(match[2]==='media'&&req.method==='GET'){
-              incidents.get(evidenceRef,[siteRef]);await admit();current();const media=incidents.media(evidenceRef,[siteRef]);
+              recheck();incidents.get(evidenceRef,[siteRef]);await admit();recheck();
+              const media=incidents.media(evidenceRef,[siteRef]);
+              try { recheck(); } catch(error) { media.bytes.fill(0);throw error; }
               res.writeHead(200,{...SECURITY_HEADERS,'content-type':media.mime,'content-length':media.bytes.length,'cache-control':'no-store','x-pwce-content-sha256':media.sha256});return res.end(media.bytes);
             }
             throw fail('method_not_allowed',405);
           });
         }
-        if (req.method === "GET" && url.pathname === "/api/health") return authorizedJson(res, 200, { ...(await getHealth(effectiveStore)), runtime: effectiveService.runtimeStatus() });
+        if (req.method === "GET" && url.pathname === "/api/health") {
+          const requested = url.searchParams.get("siteRef");
+          if (requested !== null) requireSite(requested);
+          const siteRefs = requested ? [requested] : studioContext.siteRefs;
+          const health = await getHealth(effectiveStore, { siteRefs });
+          const site = requested ?? (siteRefs.includes(effectiveService.siteRef) ? effectiveService.siteRef : siteRefs[0]);
+          const urgentConditions=source?.status(siteRefs);
+          return authorizedJson(res, 200, { ...health, ...(urgentConditions?{urgentConditions}:{}), ...(site ? { runtime: effectiveService.runtimeStatus(site) } : {}) });
+        }
         if (req.method === "GET" && url.pathname === "/api/sites") {
-          return authorizedJson(res, 200, { sites: await listAuthorizedSites({ store: effectiveStore, siteRefs: studioContext.siteRefs }) });
+          const sites = await listAuthorizedSites({ store: effectiveStore, siteRefs: studioContext.siteRefs });
+          return authorizedJson(res, 200, { sites: sites.map(site => ({
+            ...site, readings: effectiveService.bindingsFor?.(site.siteRef) ?? [],
+            lightControl: site.siteRef === effectiveService.siteRef && !!effectiveService.actionService
+          })) });
         }
         if (req.method === "GET" && url.pathname === "/api/capabilities") return authorizedJson(res, 200, effectiveService.actionService?.snapshot() ?? { version: "1.0.0", capabilities: [] });
         if (req.method === "GET" && url.pathname === "/api/agent") return authorizedJson(res, 200, basicAgent.definition);
-        if (req.method === "POST" && url.pathname === "/api/agent/message") return authorizedJson(res, 200, await basicAgent.answer(await readJsonObjectBody(req)));
+        if (req.method === "POST" && url.pathname === "/api/agent/message") {
+          const input = await readJsonObjectBody(req);
+          if (input.siteRef === undefined && studioContext.siteRefs.length !== 1)
+            return authorizedJson(res, 422, errorPayload("Choose one home site.", "site_selection_required"));
+          const siteRef = input.siteRef ?? studioContext.siteRefs[0];
+          requireSite(siteRef);
+          const answer = await basicAgent.answer({ ...input, siteRef });
+          requireCurrentReview(siteRef);
+          return authorizedJson(res, 200, answer);
+        }
         if (req.method === "GET" && url.pathname === "/api/context/current") { const siteRefs = (url.searchParams.get("siteRefs") ?? "").split(",").filter(Boolean); if (siteRefs.length > 1) { siteRefs.forEach(requireSite); return authorizedJson(res, 200, await getCurrentAggregate(effectiveStore, { siteRefs, externalEntityId: url.searchParams.get("entityId") ?? effectiveService.entityId, property: url.searchParams.get("property") ?? "state" })); } const siteRef = url.searchParams.get("siteRef") ?? effectiveService.siteRef; requireSite(siteRef); return authorizedJson(res, 200, await getCurrent(effectiveStore, { siteRef, externalEntityId: url.searchParams.get("entityId") ?? effectiveService.entityId, property: url.searchParams.get("property") ?? "state" })); }
         if (req.method === "GET" && url.pathname === "/api/context/explain") { const siteRef = url.searchParams.get("siteRef") ?? effectiveService.siteRef; requireSite(siteRef); return authorizedJson(res, 200, await explainCurrent(effectiveStore, { siteRef, externalEntityId: url.searchParams.get("entityId") ?? effectiveService.entityId, property: url.searchParams.get("property") ?? "state" })); }
         if (req.method === "GET" && url.pathname === "/api/context/history") { const siteRef = url.searchParams.get("siteRef") ?? effectiveService.siteRef; requireSite(siteRef); const limitText = url.searchParams.get("limit"); const limit = limitText === null ? undefined : Number(limitText); const history = await queryHistory(effectiveStore, { siteRef, externalEntityId: url.searchParams.get("entityId") ?? effectiveService.entityId, property: url.searchParams.get("property") ?? "state", limit, cursor: url.searchParams.get("cursor") ?? undefined }); return authorizedJson(res, 200, history); }
@@ -381,10 +457,29 @@ export async function createStudioHttpServer({ env = process.env, store, service
       json(res, error.statusCode ?? (/not found/i.test(error.message) ? 404 : 400), errorPayload(error.message, error.code ?? "request_failed"));
     }
   });
-  server.on("close", () => { effectiveService.stop?.(); if (!store) void effectiveStore.close?.(); });
-  server.on("close", () => gatewayBinding.gateway.close?.());
-  return { server, store: effectiveStore, service: effectiveService };
-  } catch (error) { if (!store) await effectiveStore.close?.(); throw error; }
+  projections=await prepareProjectionInputs(effectiveStore,effectiveService.siteRefs,projectionSources,
+    ()=>server.listening&&!retiring);
+  await objects?.start();
+  await source?.start();
+  server.once("close",()=>{void retire().catch(()=>{});});
+  let closing;
+  const close=()=>{
+    if(closing)return closing;
+    const input=source?.stop(),objectStop=objects?.close(),projectionStop=projections?.close();
+    closing=(async()=>{
+      const listener=new Promise((resolve,reject)=>{
+        server.close(error=>error&&error.code!=='ERR_SERVER_NOT_RUNNING'?reject(error):resolve());
+        server.closeAllConnections();
+      });
+      const results=await Promise.allSettled([input,listener,objectStop,projectionStop]);
+      await retire();
+      if(results.some(r=>r.status==='rejected'))throw Error('studio_shutdown_incomplete');
+    })();
+    return closing;
+  };
+  return { server, store: effectiveStore, service: effectiveService, close,
+    ...(projections?{projectionSources:projections.inputs}:{}) };
+  } catch (error) { await retire();throw error; }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

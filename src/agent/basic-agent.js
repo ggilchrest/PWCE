@@ -51,8 +51,10 @@ export class BasicAgent {
     return { agentRef: this.#principalRef, version: AGENT_VERSION, locality: "local", effectAuthority: "none", supportedModes: ["current", "history", "explain"], gatewayProfile: "pwce-agent-gateway.v1@1.0.0", limitations: ["This development Agent uses deterministic retrieval and does not infer facts beyond gateway results."] };
   }
 
-  async answer({ question, siteRef = this.#siteRefs[0], entityId = this.#entityId, property = "state" } = {}) {
+  async answer({ question, siteRef, entityId = this.#entityId, property = "state" } = {}) {
     if (typeof question !== "string" || question.trim().length < 1 || question.length > 512) throw fail("question must be between 1 and 512 characters");
+    if (siteRef === undefined && this.#siteRefs.length > 1) throw fail("Choose a home site first.", "site_selection_required");
+    if (siteRef === undefined) siteRef = this.#siteRefs[0];
     if (!this.#siteRefs.includes(siteRef)) throw fail("site is outside Basic Agent authority", "scope_denied");
     const mode = modeFor(question);
     const authority = this.#gateway.issueAuthorityContext({ principalRef: this.#principalRef, token: this.#token, siteRefs: [siteRef] });

@@ -85,9 +85,10 @@ export async function restoreSQLiteState(destination, state, { backupSha256, sta
     if (job.phase === 'complete') {
       if (temporary) throw fail('restore_alias_identity_mismatch');
       await unchanged(target, job, 1);
-      return;
+      return {dev:job.dev,ino:job.ino,fileSha256:job.fileSha256};
     }
     if (!published) {
+      await onPhase?.('before_publish');
       await unchanged(job.temporary, job, 1);
       // Durable prepared receipt precedes the non-overwriting publication link.
       await link(job.temporary, target);
@@ -109,5 +110,7 @@ export async function restoreSQLiteState(destination, state, { backupSha256, sta
     job = { ...job, phase: 'complete' };
     await save();
     await onPhase?.('complete');
+    await unchanged(target,job,1);
+    return {dev:job.dev,ino:job.ino,fileSha256:job.fileSha256};
   } finally { await control.close(); }
 }

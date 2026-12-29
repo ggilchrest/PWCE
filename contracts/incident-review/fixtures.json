@@ -1,0 +1,30 @@
+{
+  "source": "synthetic-only",
+  "request": {
+    "operation": "incident.review.current",
+    "authorityContextRef": "review.fixture",
+    "siteRef": "site.fixture",
+    "worldRef": "world.fixture",
+    "executionEnvironmentRef": "normal",
+    "deadline": "2026-12-21T12:00:30.000Z",
+    "assistantRef": "assistant.fixture",
+    "endpointRef": "endpoint.fixture",
+    "participantRefs": [
+      "user.fixture"
+    ],
+    "audienceRef": "audience.fixture",
+    "metadataDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  },
+  "response": {
+    "profileId": "pwce-incident-review.v1",
+    "profileVersion": "1.0.0",
+    "metadataDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "validForMs": 2300,
+    "mediaAllowed": false
+  },
+  "invalid": {
+    "site": "other.site",
+    "digest": "outdated",
+    "badDuration": 2501
+  }
+}

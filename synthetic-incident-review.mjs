@@ -33,7 +33,7 @@ async function prepare(directory,generateClip) {
     clip=await generateClip();
     if(clip?.mime!=='video/mp4'||clip.durationSeconds!==90||!Buffer.isBuffer(clip.bytes)||clip.bytes.length<12||clip.bytes.length>8*1024*1024||clip.bytes.toString('ascii',4,8)!=='ftyp')throw Error('Generated review clip is invalid.');
     let now=Date.now()-2*86400000,mode='full';const current=Date.now();
-    const zone={...settings,enabled:true,recordingAuthorized:true,policy:{preRollSeconds:30,postRollSeconds:60,maxSegmentSeconds:300,retentionDays:1}};
+    const zone={...settings,enabled:true,observationAuthorized:true,recordingAuthorized:true,policy:{preRollSeconds:30,postRollSeconds:60,maxSegmentSeconds:300,retentionDays:1}};
     incidents=new IncidentService({directory:join(directory,'incidents'),zones:[zone],quotaBytes,now:()=>now,automatic:false,recorder:{async retain({from,to}) {
       if(mode==='failed')throw Error('Deliberate synthetic recorder outage.');
       return {bytes:Buffer.from(clip.bytes),mime:clip.mime,actualStart:mode==='partial'?new Date(Date.parse(from)+30000).toISOString():from,actualEnd:to};
@@ -45,11 +45,11 @@ async function prepare(directory,generateClip) {
     };
     await seed('expired','Expired generated clip. Media must be unavailable.');
     now=current-240000;incidents.expire();
-    // Keep active examples for30days; this changes future enrollment only.
+    // Keep active examples for 30 days. This changes future enrollment only.
     zone.policy.retentionDays=30;incidents.configureZones([zone]);
     await seed('full','Generated 90-second moving-shape clip, silent. No physical capture.');
     zone.policy.preRollSeconds=60;incidents.configureZones([zone]);
-    await seed('partial','Generated 90-second video with a requested120-second window. Missing first30seconds stays explicit.');
+    await seed('partial','This generated clip covers 90 of the requested 120 seconds. It starts late.');
     await seed('failed','Deliberate recorder outage. Retry remains unavailable with capture disabled.');
     const sha256=hash(clip.bytes);clip.bytes.fill(0);incidents.close();incidents=null;
     await writeFile(join(directory,'review.json'),JSON.stringify({kind,version:1,createdAt:new Date().toISOString(),siteRef,sourceRef,zoneRef,incidents:ids,media:{sha256,mime:'video/mp4',durationSeconds:90},physicalCapture:false},null,2)+'\n',{mode:0o600,flag:'wx'});

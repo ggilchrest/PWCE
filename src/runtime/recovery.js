@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { migrateState } from "./state-store.js";
+import { writeNew, json } from './storage-publication.js';
 import { restoreSQLiteState } from './sqlite-restore.js';
 import { validateMigrationState } from './sqlite-migration.js';
 
@@ -32,7 +33,7 @@ export async function createStateBackup(store, destination, { now = () => new Da
   return streamBackup(store, destination, BACKUP_FORMAT, now, { signal, defaultDestination });
 }
 
-export async function restoreStateBackup(destination, backupPath, { backend = 'json', onPhase } = {}) {
+export async function restoreStateBackup(destination, backupPath, { backend = 'json', onPhase, exclusive = false } = {}) {
   if (typeof destination !== "string" || !destination || typeof backupPath !== "string" || !backupPath) throw new Error("restore destination and backup path are required");
   const { backup, backupSha256 } = await readBackup(backupPath, backend === 'sqlite');
   if (backup?.format !== BACKUP_FORMAT || !backup.state || backup.integrity?.schemeId !== "sha256-jcs-v1") throw new Error("unsupported or malformed state backup");
@@ -41,8 +42,8 @@ export async function restoreStateBackup(destination, backupPath, { backend = 'j
   if (backend === 'sqlite') {
     validateMigrationState(state);
     await restoreSQLiteState(destination, state, { backupSha256, stateSha256: backup.integrity.value, onPhase, ownedParsedState: true });
-  } else if (backend === 'json') await writeAtomic(destination, state);
+  } else if (backend === 'json' && exclusive) await writeNew(destination, json(state));
+  else if (backend === 'json') await writeAtomic(destination, state);
   else throw new Error('unsupported restore backend');
   return { format: backup.format, capturedAt: backup.capturedAt, schemaVersion: state.schemaVersion, integrity: backup.integrity };
 }
-

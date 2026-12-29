@@ -230,7 +230,7 @@ export class GatewayService {
       assertCurrent();
       return {...metadata,recoveryProfileId:'pwce-admission-recovery.v1',recoveryProfileVersion:'1.0.0',...result};
     }
-    if (operation === "health.get") return disclose({ ...metadata, ...(await getHealth(this.#store, { now: this.#clock })) });
+    if (operation === "health.get") return disclose({ ...metadata, ...(await getHealth(this.#store, { now: this.#clock, siteRefs: input.siteRef ? [input.siteRef] : context.siteRefs })) });
     if (operation === "context.getPreparedInputs") return disclose(this.#boundedPreparedResponse(input, { ...metadata, ...(await this.#preparedInputs(context, input)) }));
     if (operation === "context.query") return disclose(this.#boundedQueryResponse(input, { ...metadata, ...(await this.#query(context, input)) }));
     if (operation === "evidence.get") return disclose({ ...metadata, ...(await this.#evidence(context, input)) });
@@ -254,19 +254,34 @@ export class GatewayService {
 
   async #query(context, input) {
     const { mode, siteRef, externalEntityId, property } = input;
-    const detail = input.detail ?? "standard";
+    const detail = input.detail === undefined ? "standard" : input.detail;
+    const invalid = message => { throw fail("invalid_request", message); };
+    for (const [key, modes] of [
+      ["from", ["history"]], ["to", ["history"]], ["asOf", ["asOf"]], ["text", ["search"]],
+      ["cursor", ["asOf", "history"]], ["allowStale", ["current", "explain"]], ["maxAgeMs", ["current", "explain"]]
+    ]) {
+      if (input[key] !== undefined && !modes.includes(mode)) invalid("context.query field does not apply to this mode");
+    }
+    if (input.text !== undefined && typeof input.text !== "string") invalid("context.query text must be a string");
+    for (const field of [externalEntityId,property]) {
+      if (field !== undefined && (typeof field !== "string" || !field.trim() || field.length > 128))
+        invalid("context.query selector is invalid");
+    }
     if (!["summary", "standard", "evidence"].includes(detail)) throw fail("invalid_request", "context.query detail must be summary, standard, or evidence");
     if (input.maxBytes !== undefined && (!Number.isInteger(input.maxBytes) || input.maxBytes < 256 || input.maxBytes > 262144)) throw fail("invalid_request", "context.query maxBytes must be an integer from 256 to 262144");
     if (input.maxAgeMs !== undefined && (!Number.isInteger(input.maxAgeMs) || input.maxAgeMs < 0 || input.maxAgeMs > 2_592_000_000)) throw fail("invalid_request", "context.query maxAgeMs must be an integer from 0 to 2592000000");
     if (input.allowStale !== undefined && typeof input.allowStale !== "boolean") throw fail("invalid_request", "context.query allowStale must be boolean");
-    const siteRefs = Array.isArray(input.siteRefs) ? [...new Set(input.siteRefs)] : siteRef ? [siteRef] : [];
-    if (!mode || !siteRefs.length) throw fail("invalid_request", "context.query requires mode and site scope");
-    if (siteRefs.length > 1 && siteRef !== undefined) throw fail("invalid_request", "context.query uses siteRefs instead of siteRef for multi-site queries");
+    const siteRefs = input.siteRefs === undefined ? (siteRef ? [siteRef] : []) : input.siteRefs;
+    if (!mode || !Array.isArray(siteRefs) || !siteRefs.length || (siteRef !== undefined && input.siteRefs !== undefined) ||
+        new Set(siteRefs).size !== siteRefs.length || siteRefs.some(site=>typeof site!=="string" || !site))
+      invalid("context.query requires one unambiguous site selector");
+    if (siteRefs.length === 1 && siteRef === undefined) input = { ...input, siteRef:siteRefs[0] };
     if (siteRefs.length > 1 && mode !== "current") throw fail("invalid_request", "multi-site queries currently support current mode only");
     if (siteRefs.some((requestedSiteRef) => !context.siteRefs.includes(requestedSiteRef))) throw fail("scope_denied", "site is outside authority context");
     if (mode !== "search" && (!externalEntityId || !property)) throw fail("invalid_request", "context.query requires externalEntityId and property for this mode");
     if (input.limit !== undefined && (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100)) throw fail("invalid_request", "context.query limit outside allowed range");
-    if (input.cursor !== undefined && (typeof input.cursor !== "string" || input.cursor.length > 512)) throw fail("invalid_request", "context.query cursor outside allowed range");
+    if (siteRefs.length > (input.limit ?? 100)) throw fail("limit_exceeded", "context.query cannot truncate requested sites");
+    if (input.cursor !== undefined && (typeof input.cursor !== "string" || !input.cursor || input.cursor.length > 512)) throw fail("invalid_request", "context.query cursor outside allowed range");
     if (mode === "current" || mode === "explain") {
       if (mode === "current") return siteRefs.length > 1 ? this.#aggregateCurrent(context, { ...input, siteRefs }) : this.#current(context, input);
       return this.#decorateSlice(context, input, await explainCurrent(this.#store, input, { now: this.#clock }));
@@ -285,7 +300,9 @@ export class GatewayService {
       const allowed = new Set(siteRefs);
       const state = this.#store.searchState ? await this.#store.searchState(siteRefs, needle, limit) : await readState(this.#store, ['worldRef','entities'], {}, true);
       const matches = state.matches ?? Object.values(state.entities).filter((entity) => allowed.has(entity.siteRef) && (entity.entityRef.toLowerCase().includes(needle) || String(entity.displayName ?? "").toLowerCase().includes(needle))).slice(0, limit).map((entity) => ({ entityRef: entity.entityRef, siteRef: entity.siteRef, displayName: entity.displayName }));
-      return this.#decorateSlice(context, input, { status: matches.length ? "known" : "unknown", sourceRevision: materialSourceRevision(state), query: text, matches, limitations: matches.length === limit ? ["Search results are bounded by the requested limit."] : [] });
+      const limitations = ["Search covers the authorized entity catalog only. An empty result cannot establish physical absence."];
+      if (matches.length === limit) limitations.push("Search results are bounded by the requested limit.");
+      return this.#decorateSlice(context, input, { status: matches.length ? "known" : "unknown", sourceRevision: materialSourceRevision(state), query: text, matches, limitations });
     }
     throw fail("unsupported_operation", `unsupported context query mode: ${mode}`);
   }
@@ -302,7 +319,15 @@ export class GatewayService {
     const qualify = (item) => {
       if (!item?.eventTime) return item;
       const ageMs = Math.max(0, this.#clock().valueOf() - new Date(item.eventTime).valueOf());
-      if (ageMs <= input.maxAgeMs) return { ...item, freshnessAccepted: true };
+      if (ageMs <= input.maxAgeMs) {
+        const accepted = { ...item, freshnessAccepted: true };
+        // The caller can narrow a producer lifetime but may never lengthen it.
+        if (!allowStale && item.freshnessState === "stale") {
+          delete accepted.value;
+          if (Array.isArray(item.contradictions)) accepted.contradictions = item.contradictions.map(({ value, ...ref }) => ref);
+        }
+        return accepted;
+      }
       const conflict = item.knowledgeState === "conflicted";
       const qualified = { ...item, status: conflict ? "conflicted" : "stale", knowledgeState: conflict ? "conflicted" : "stale", freshnessState: "stale", freshnessAccepted: false, limitations: [...(item.limitations ?? []), "The evidence exceeds the caller's maximum acceptable age."] };
       if (!allowStale) {
@@ -326,7 +351,7 @@ export class GatewayService {
     const items = siteRefs.map((requestedSiteRef) => {
       const projection = state.projections[`${requestedSiteRef}::${externalEntityId}::${property}`];
       if (!projection) return { status: "unknown", knowledgeState: "unknown", siteRef: requestedSiteRef, entityRef: `${requestedSiteRef}::${externalEntityId}`, property, evidenceRefs: [], limitations: ["No accepted observation supports this site query."] };
-      return qualifyProjection(projection, this.#clock());
+      return qualifyProjection(projection, this.#clock(), this.#store);
     });
     const known = items.some((item) => item.status === "known");
     const conflicted = items.some((item) => item.status === "conflicted");
@@ -340,7 +365,7 @@ export class GatewayService {
     const projection = state.projections[key];
     const base = { sliceRef: randomUUID(), worldRef: state.worldRef, sourceRevision: materialSourceRevision(state), evaluatedAt: this.#clock().toISOString(), siteRef: input.siteRef, invalidationCursor: String(this.#eventSequence), limitations: [] };
     if (!projection) return { ...base, status: "unknown", knowledgeState: "unknown", basis: null, reason: "no_accepted_observation", entityRef: `${input.siteRef}::${input.externalEntityId}`, property: input.property };
-    return { ...base, ...qualifyProjection(projection, this.#clock()) };
+    return { ...base, ...qualifyProjection(projection, this.#clock(), this.#store) };
   }
 
   async #decorateSlice(context, input, result) {
@@ -371,7 +396,7 @@ export class GatewayService {
     const evaluatedAt = this.#clock();
     const revision = materialSourceRevision(state);
     const allInputs = Object.values(state.projections).filter((projection) => projection.siteRef === siteRef);
-    const inputs = allInputs.slice(0, limit).map(projection => qualifyProjection(projection, evaluatedAt));
+    const inputs = allInputs.slice(0, limit).map(projection => qualifyProjection(projection, evaluatedAt, this.#store));
     const sources = Object.values(state.sources).filter((source) => source.siteRef === siteRef).map((source) => ({ sourceRef: source.sourceRef, status: source.status, lastStatusReason: source.lastStatusReason ?? null, lastEventTime: source.lastEventTime ?? null }));
     return { profileId: PROFILE_ID, profileVersion: PROFILE_VERSION, worldRef: state.worldRef, siteRef, revision, sourceRevision: revision, evaluatedAt: evaluatedAt.toISOString(), invalidationCursor: String(this.#eventSequence), knowledgeState: inputs.some(item => item.knowledgeState === "conflicted") ? "conflicted" : inputs.some(item => item.knowledgeState === "current") ? "known" : inputs.length ? "stale" : "unknown", inputs, sources, hasMore: allInputs.length > limit, limitations: ["Prepared inputs are bounded current projections; they are not a complete prompt or conversation context.", ...(allInputs.length > limit ? ["Prepared inputs were truncated at the requested limit."] : [])] };
   }
@@ -385,7 +410,7 @@ export class GatewayService {
     const state = await readState(this.#store, ['worldRef']);
     const grant = this.#actionService?.getGrant(context.principalRef);
     const siteRefs = grant ? grant.siteRefs.filter((siteRef) => context.siteRefs.includes(siteRef)) : [...context.siteRefs];
-    const capabilityRefs = grant?.capabilityRefs ?? [];
+    const capabilityRefs = siteRefs.length ? grant?.capabilityRefs ?? [] : [];
     // This is a scoped permission projection, not a World-data revision or a
     // local Human grant. Preserve permission generations even when terms recur.
     const sourceRevision = digest(JSON.stringify({ worldRef: state.worldRef, principalRef: context.principalRef, grantRevision: grant?.revision ?? null, siteRefs, capabilityRefs })).toString("hex");
@@ -447,7 +472,12 @@ export class GatewayService {
       else if (!this.#invalidatedSnapshots.has(key) && record.scope === scope && record.sourceDigest === current.digest) { this.#assertSnapshot(record, context, input); return record; }
     }
     if (this.#capabilitySnapshots.size >= this.#snapshotRetention) throw fail('limit_exceeded', 'capability snapshot retention is full');
-    const value = { snapshotRef: randomUUID(), profileId: PROFILE_ID, profileVersion: PROFILE_VERSION, principalRef: context.principalRef, siteRefs: [...context.siteRefs], sourceRevision: context.grantRevision ?? 0, issuedAt: new Date(now).toISOString(), expiresAt: context.expiresAt, invalidationSequence: context.grantRevision ?? 0, capabilities: current.source?.capabilities ?? [], availability: current.source ? 'configured' : 'none', limitations: current.source ? [] : ['No effect capability is activated in the current development tier.'] };
+    // The configured catalog is global. A newly issued binding still needs
+    // an applicable grant before it can advertise an effect at any site.
+    const grant = this.#actionService?.getGrant(context.principalRef);
+    const permitted = grant?.siteRefs.some(site => context.siteRefs.includes(site));
+    const capabilities = permitted ? current.source?.capabilities.filter(item => grant.capabilityRefs.includes(item.capabilityRef)) ?? [] : [];
+    const value = { snapshotRef: randomUUID(), profileId: PROFILE_ID, profileVersion: PROFILE_VERSION, principalRef: context.principalRef, siteRefs: [...context.siteRefs], sourceRevision: context.grantRevision ?? 0, issuedAt: new Date(now).toISOString(), expiresAt: context.expiresAt, invalidationSequence: context.grantRevision ?? 0, capabilities, availability: capabilities.length ? 'configured' : 'none', limitations: capabilities.length ? [] : ['No effect capability is available in this scope.'] };
     const snapshotJson = JSON.stringify({ scope: JSON.parse(scope), sourceDigest: current.digest, snapshot: value });
     if (Buffer.byteLength(snapshotJson) > 32768) throw fail('limit_exceeded', 'retained capability snapshot exceeds byte limit');
     const record = deepFreeze({ scope, sourceDigest: current.digest, snapshotJson, sha256: digest(snapshotJson).toString('hex'), value });

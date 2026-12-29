@@ -59,7 +59,8 @@ function sse(res, result) {
   return writeEvent;
 }
 
-export function createGatewayHttpBinding({ store, token, dispatcherToken = null, principalRef = "agent.fixture", siteRefs = ["home.one"], actionService = null, gateway = null, incidents = null, incidentMediaPrincipals = [], conditions = null } = {}) {
+export function createGatewayHttpBinding({ store, token, dispatcherToken = null, principalRef = "agent.fixture", siteRefs = ["home.one"], actionService = null, gateway = null, incidents = null, incidentMediaPrincipals = [], conditions = null, objects = null } = {}) {
+  if(objects&&!objects.owns(store))throw Error('Object assistance must use the current PWCE store');
   if (dispatcherToken !== null && (typeof dispatcherToken !== 'string' || !/^[\x21-\x7e]{32,512}$/.test(dispatcherToken) || !token || sameSecret(dispatcherToken, token))) throw new Error('trusted dispatcher requires a distinct host secret and configured Agent authentication');
   gateway ??= new GatewayService({ store, actionService });
   if (token) gateway.registerPrincipal({ principalRef, token, siteRefs });
@@ -69,6 +70,19 @@ export function createGatewayHttpBinding({ store, token, dispatcherToken = null,
       if (!pathname.startsWith("/gateway/v1/")) return false;
       if (!token) { json(res, 503, gatewayError("gateway_token_not_configured")); return true; }
       const presentedToken = bearer(req);
+      if(pathname==='/gateway/v1/objects'||pathname.startsWith('/gateway/v1/objects/')){
+        if(!sameSecret(presentedToken,token)){json(res,401,gatewayError('authentication_failed'));return true;}
+        if(!objects){json(res,503,gatewayError('object_profile_disabled'));return true;}
+        try{
+          const {objectRequest}=await import('./object-assistance.js');
+          return await objectRequest({req,res,pathname,token:presentedToken,dispatcherToken,objects,gateway,json});
+        }
+        catch(error){
+          const code=typeof error.code==='string'&&/^[a-z_]{1,64}$/.test(error.code)?error.code:'object_request_failed';
+          if(!res.destroyed)json(res,error.status??authError(error),gatewayError(code));
+          return true;
+        }
+      }
       if(pathname === '/gateway/v1/conditions' || pathname.startsWith('/gateway/v1/conditions/')) {
         if(!sameSecret(presentedToken,token)){json(res,401,gatewayError('authentication_failed'));return true;}
         try {if(await urgentConditionRequest({req,res,pathname,gateway,store,service:conditions,token:presentedToken,json}))return true;json(res,404,gatewayError('not_found'));}

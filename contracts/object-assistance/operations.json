@@ -1,0 +1,142 @@
+{
+  "operations": {
+    "capabilities.snapshot": {
+      "kind": "read",
+      "transport": "agent",
+      "input": "capabilities.snapshot.input",
+      "result": "capabilities.snapshot.result"
+    },
+    "item.match": {
+      "kind": "read",
+      "transport": "agent",
+      "input": "item.match.input",
+      "result": "item.match.result"
+    },
+    "item.locate": {
+      "kind": "read",
+      "transport": "agent",
+      "input": "item.locate.input",
+      "result": "item.locate.result"
+    },
+    "watch.create": {
+      "kind": "register",
+      "transport": "agent",
+      "input": "watch.create.input",
+      "result": "watch.create.result"
+    },
+    "watch.check": {
+      "kind": "read",
+      "transport": "agent",
+      "input": "watch.check.input",
+      "result": "watch.check.result"
+    },
+    "watch.renew": {
+      "kind": "register",
+      "transport": "agent",
+      "input": "watch.renew.input",
+      "result": "watch.renew.result"
+    },
+    "watch.release": {
+      "kind": "release",
+      "transport": "agent",
+      "input": "watch.release.input",
+      "result": "watch.release.result"
+    },
+    "media.check": {
+      "kind": "read",
+      "transport": "agent",
+      "input": "media.check.input",
+      "result": "media.check.result"
+    },
+    "media.release": {
+      "kind": "release",
+      "transport": "agent",
+      "input": "media.release.input",
+      "result": "media.release.result"
+    },
+    "effect.propose": {
+      "kind": "review",
+      "transport": "agent",
+      "input": "effect.propose.input",
+      "result": "effect.propose.result"
+    },
+    "effect.decline": {
+      "kind": "release",
+      "transport": "agent",
+      "input": "effect.decline.input",
+      "result": "effect.decline.result"
+    },
+    "effect.dispatch": {
+      "kind": "effect",
+      "transport": "trusted",
+      "input": "effect.dispatch.input",
+      "result": "effect.dispatch.result"
+    },
+    "effect.status": {
+      "kind": "read",
+      "transport": "agent",
+      "input": "effect.status.input",
+      "result": "effect.status.result"
+    },
+    "effect.cancel": {
+      "kind": "release",
+      "transport": "agent",
+      "input": "effect.cancel.input",
+      "result": "effect.cancel.result"
+    }
+  },
+  "capabilities": {
+    "camera.captureFrame": {
+      "effect": "capture",
+      "approval": "exact",
+      "offline": "unavailable",
+      "reconcile": "statusOnly",
+      "retention": "ephemeral",
+      "version": "1.0.0",
+      "input": "camera.captureFrame.parameters",
+      "result": "camera.captureFrame.output",
+      "idempotency": "actionRef",
+      "grant": "explicit",
+      "availability": "selectedProfile"
+    },
+    "vision.identifySubject": {
+      "effect": "interpretation",
+      "approval": "exact",
+      "offline": "unavailable",
+      "reconcile": "statusOnly",
+      "retention": "ephemeral",
+      "version": "1.0.0",
+      "input": "vision.identifySubject.parameters",
+      "result": "vision.identifySubject.output",
+      "idempotency": "actionRef",
+      "grant": "explicit",
+      "availability": "selectedProfile"
+    },
+    "world.enrollItem": {
+      "effect": "enrollment",
+      "approval": "exact",
+      "offline": "unavailable",
+      "reconcile": "originalIdentity",
+      "retention": "physicalObservation",
+      "version": "1.0.0",
+      "input": "world.enrollItem.parameters",
+      "result": "world.enrollItem.output",
+      "idempotency": "actionRef",
+      "grant": "explicit",
+      "availability": "selectedProfile"
+    },
+    "world.searchForObject": {
+      "effect": "search",
+      "approval": "exact",
+      "offline": "reportCoverage",
+      "reconcile": "statusOnly",
+      "retention": "resultOnly",
+      "version": "1.0.0",
+      "input": "world.searchForObject.parameters",
+      "result": "world.searchForObject.output",
+      "idempotency": "actionRef",
+      "grant": "explicit",
+      "availability": "selectedProfile"
+    }
+  }
+}

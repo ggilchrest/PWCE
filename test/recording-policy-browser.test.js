@@ -47,14 +47,19 @@ test('actual recording settings page covers editing, both permissions, hiding, s
 
 test('connected-host page distinguishes disabled, awaiting frames, running stills and unavailable without adding activation controls', {skip:!process.env.PLAYWRIGHT_MODULE}, async t => {
   const {chromium}=await import(process.env.PLAYWRIGHT_MODULE); let enabled=false, available=true, status='awaitingFrames', evidenceKind='stillFrame';
-  const f=await recordingFixture(t,{recordingRuntime:{status:()=>({enabled,policyAvailable:available,closed:false,zones:[{siteRef:'site.one',zoneRef:'zone.entry',policyRevision:2,status,evidenceKind}]})}});
+  const f=await recordingFixture(t,{recordingRuntime:{status:()=>({enabled,policyAvailable:available,closed:false,zones:[{siteRef:'site.one',zoneRef:'zone.entry',policyRevision:3,status,evidenceKind}]})}});
   const {recordingSettings}=await import('./helpers/recording-policy-fixture.js');await f.request({operation:'save',input:recordingSettings});await f.request({operation:'permission',input:{siteRef:'site.one',zoneRef:'zone.entry',permission:'recording',allowed:true,expectedRevision:1}});
   const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHANNEL?{channel:process.env.PLAYWRIGHT_CHANNEL}:{})});t.after(()=>browser.close());const page=await browser.newPage({viewport:{width:1440,height:900}});
   await page.route('**/*',route=>route.request().url().startsWith(f.base+'/')?route.continue():route.abort());const [name,value]=f.cookie.split('=');await page.context().addCookies([{name,value,url:f.base}]);await page.goto(f.base+'/recording.html');
   const refresh=async()=>{await page.getByRole('button',{name:'Refresh settings',exact:true}).click();await page.locator('#recording-list article').waitFor();};
   await refresh();assert.match(await page.locator('#recording-runtime').textContent(),/capture is disabled/);assert.match(await page.locator('#recording-list').textContent(),/Capture disabled/);
   if(process.env.PWCE_RECORDING_HOST_SCREENSHOT)await page.screenshot({path:process.env.PWCE_RECORDING_HOST_SCREENSHOT,fullPage:true});
-  enabled=true;await refresh();assert.match(await page.locator('#recording-list').textContent(),/Waiting for first frame/);
+  enabled=true;await refresh();
+  assert.match(await page.locator('#recording-list').textContent(),/Recording is on hold/);
+  assert.doesNotMatch(await page.locator('#recording-list').textContent(),/Waiting for first frame/);
+  await page.getByRole('button',{name:'Allow observation permission',exact:true}).press('Enter');
+  await page.getByRole('button',{name:'Withdraw observation permission',exact:true}).waitFor();
+  assert.match(await page.locator('#recording-list').textContent(),/Waiting for first frame/);
   status='running';await refresh();assert.match(await page.locator('#recording-list').textContent(),/Recording · Still images only/);
   evidenceKind='continuousClip';await refresh();assert.match(await page.locator('#recording-list').textContent(),/Recording · Video clip recorder/);
   if(process.env.PWCE_RECORDING_CLIP_SCREENSHOT)await page.screenshot({path:process.env.PWCE_RECORDING_CLIP_SCREENSHOT,fullPage:true});

@@ -23,6 +23,15 @@ async function detectBackend() {
     return ['.sqlite', '.sqlite3', '.db'].includes(extname(statePath).toLowerCase()) ? 'sqlite' : 'json';
   } finally { await file?.close(); }
 }
+if (args[0]?.startsWith('--paired-')) {
+  process.umask(0o077);
+  if (!['--paired-snapshot','--paired-restore','--paired-actions'].includes(args[0])||args.length!==2||
+      !process.env.PWCE_STATE_PATH||!['json','sqlite'].includes(process.env.PWCE_STORAGE_BACKEND))
+    throw Error('An explicit state path, backend and paired directory are required');
+  const {pairedSnapshot,pairedRestore,pairedActions}=await import('../src/runtime/paired-state.js');
+  const operation={'--paired-snapshot':pairedSnapshot,'--paired-restore':pairedRestore,'--paired-actions':pairedActions}[args[0]];
+  console.log(JSON.stringify(await operation(statePath,process.env.PWCE_STORAGE_BACKEND,args[1])));
+} else {
 const backend = await detectBackend();
 if (!['json', 'sqlite'].includes(backend)) throw new Error('unsupported storage backend');
 
@@ -34,4 +43,6 @@ if (args[0] === "--restore") {
   const store = new StateStore({ path: statePath, backend, readOnly: backend === 'sqlite' });
   try { console.log(JSON.stringify(await createStateBackup(store, destination, { defaultDestination: args[0] === undefined }))); }
   finally { await store.close?.(); }
+}
+
 }

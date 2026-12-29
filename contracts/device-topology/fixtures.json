@@ -1,0 +1,34 @@
+{
+  "nodes": [
+    {
+      "nodeRef": "input",
+      "resources": [
+        {
+          "resourceRef": "microphone",
+          "kind": "microphone",
+          "status": "ready"
+        }
+      ]
+    },
+    {
+      "nodeRef": "output",
+      "resources": [
+        {
+          "resourceRef": "speaker",
+          "kind": "speaker",
+          "status": "ready"
+        }
+      ]
+    },
+    {
+      "nodeRef": "display",
+      "resources": [
+        {
+          "resourceRef": "screen",
+          "kind": "display",
+          "status": "unavailable"
+        }
+      ]
+    }
+  ]
+}

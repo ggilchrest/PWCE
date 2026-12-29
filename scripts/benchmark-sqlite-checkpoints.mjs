@@ -9,12 +9,14 @@ import { fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { createRequire } from 'node:module';
-import { SQLiteStateStore } from '../src/runtime/sqlite-state-store.js';
-import { StateStore, emptyState } from '../src/runtime/state-store.js';
-import { ingestObservation } from '../src/domain/observation-service.js';
-import { registerSite, registerSource } from '../src/domain/identity.js';
-import { integrityValue } from '../src/contract-foundation/contract-foundation.js';
-import { createStateBackup } from '../src/runtime/recovery.js';
+import {sourceAt} from './lib/storage-benchmark.mjs';
+const source=sourceAt(new URL('../',import.meta.url));
+const {SQLiteStateStore}=await import(source('src/runtime/sqlite-state-store.js'));
+const {StateStore,emptyState}=await import(source('src/runtime/state-store.js'));
+const {ingestObservation}=await import(source('src/domain/observation-service.js'));
+const {registerSite,registerSource}=await import(source('src/domain/identity.js'));
+const {integrityValue}=await import(source('src/contract-foundation/contract-foundation.js'));
+const {createStateBackup}=await import(source('src/runtime/recovery.js'));
 import { startEventLoopProbe } from './lib/event-loop-probe.mjs';
 const epoch = () => performance.timeOrigin + performance.now();
 const round = x => Math.round(x * 1000) / 1000;
@@ -36,7 +38,7 @@ if (process.argv[2] === '--backup-reader') {
   if (![history, samples, concurrency].every(n => Number.isSafeInteger(n) && n > 0)) throw Error('invalid dimensions');
   const memory = new StateStore({ backend: 'json', state: emptyState() });
   await memory.transaction(state => { registerSite(state, { siteRef: common.siteRef }); registerSource(state, { siteRef: common.siteRef, sourceRef: common.sourceRef }); });
-  await ingestObservation(memory, { ...common, value: 0, eventTime: new Date(origin).toISOString(), idempotencyKey: 'seed' }, { now });
+  await ingestObservation(memory, { ...common, value: 0, eventTime: new Date(origin).toISOString(), idempotencyKey: 'seed', correlationId:'00000000-0000-4000-8000-000000000000' }, { now });
   const initial = await memory.load(), template = initial.observations[0]; initial.observations = []; initial.idempotencyKeys = {}; initial.audit = [];
   for (let i = 0; i < history; i++) {
     const observation = structuredClone(template); observation.recordId = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
@@ -61,6 +63,7 @@ if (process.argv[2] === '--backup-reader') {
       let reader, child, childDone, childReady, childExited;
       try {
         store.checkpoint();
+        const initialBytes=(await stat(path)).size;
         if (profile === 'pinned-reader') { reader = new DatabaseSync(path, { readOnly: true }); reader.exec('BEGIN'); reader.prepare('SELECT COUNT(*) FROM observations').get(); }
         if (profile === 'backup-cli-equivalent') {
           child = fork(new URL(import.meta.url), ['--backup-reader', path, join(directory, 'snapshot.json')], { silent: true, env: { ...process.env, NODE_NO_WARNINGS: '1' } });
@@ -86,13 +89,14 @@ if (process.argv[2] === '--backup-reader') {
         if (child) { backup = await childDone; assert.equal(await childExited, 0); backup.overlapMs = Math.max(0, Math.min(endedAtMs, backup.endedAtMs) - Math.max(startedAtMs, backup.startedAtMs)); }
         const truncateAt = performance.now(); store.checkpoint(); const truncateMs = performance.now() - truncateAt;
         latencies.sort((a, b) => a - b); const pct = p => round(latencies[Math.min(latencies.length - 1, Math.ceil(latencies.length * p) - 1)]);
-        rows.push({ profile, checkpointPages, samples, concurrency, p50Ms: pct(.5), p95Ms: pct(.95), p99Ms: pct(.99), maxMs: pct(1), elapsedMs: round(endedAtMs - startedAtMs), cpuMs: round((used.user + used.system) / 1000), rssBytes: process.memoryUsage().rss, writerQueuePeak: store.metrics().peakQueueDepth, loopDelaySamples: loop.samples, loopDelayMaxMs: loop.maxMs === null ? null : round(loop.maxMs), walPeakBytes, walEndBytes, walGenerationResets, passiveCheckpoint, passiveCheckpointMs: round(passiveCheckpointMs), truncateBlocked, truncateAfterReleaseMs: round(truncateMs), walAfterTruncateBytes: (await stat(path + '-wal')).size, backup });
+        rows.push({ profile, checkpointPages, samples, concurrency, initialBytes,finalBytes:(await stat(path)).size,
+          rejected:0,throughputPerSecond:round(samples*1000/(endedAtMs-startedAtMs)), p50Ms: pct(.5), p95Ms: pct(.95), p99Ms: pct(.99), maxMs: pct(1), elapsedMs: round(endedAtMs - startedAtMs), cpuMs: round((used.user + used.system) / 1000), rssBytes: process.memoryUsage().rss, writerQueuePeak: store.metrics().peakQueueDepth, loopDelaySamples: loop.samples, loopDelayMaxMs: loop.maxMs === null ? null : round(loop.maxMs), walPeakBytes, walEndBytes, walGenerationResets, passiveCheckpoint, passiveCheckpointMs: round(passiveCheckpointMs), truncateBlocked, truncateAfterReleaseMs: round(truncateMs), walAfterTruncateBytes: (await stat(path + '-wal')).size, backup });
         if (profile === 'automatic') assert.ok(walGenerationResets > 0, 'increase sample count to exercise automatic checkpoint');
         if (profile === 'pinned-reader') { assert.equal(truncateBlocked, true); assert.ok(passiveCheckpoint.log > passiveCheckpoint.checkpointed); }
       } finally { reader?.close(); if (child && child.exitCode === null) { child.kill(); await childExited; } await store.close(); }
       for (const suffix of ['', '-wal', '-shm']) await rm(path + suffix, { force: true });
       process.stderr.write(profile + ': ' + rows.at(-1).p95Ms + 'ms p95\n');
     }
-    console.log(JSON.stringify({ format: 'pwce-sqlite-checkpoint-benchmark.v1', revision: process.env.PWCE_BENCH_REVISION ?? 'working-tree', node: process.version, platform: process.platform, history, syntheticStateSha256: createHash('sha256').update(JSON.stringify(initial)).digest('hex'), rows, notes: ['All profiles use WAL synchronous=FULL, eight callers and identical synthetic initial state; no existing runtime path or real targets.', 'The 8-byte WAL salt diagnostic runs inside afterCommit for every measured commit in every profile; its overhead is included.', 'Default automatic checkpoint is 1000 pages. Salt changes count WAL reuse generations after automatic checkpoint; WAL peak is file footprint, not cumulative bytes written.', 'Pinned reader is a deliberately prolonged SQL snapshot, bounding checkpoint interference from a slow external backup; actual backup reader uses the same read-only createStateBackup path as the CLI in a separate process.', 'CPU is parent writer only; background backup CPU/RSS are reported separately. Backup overlap is computed from same-host monotonic epoch timestamps.', 'PASSIVE diagnostic checkpoint and final TRUNCATE costs are measured separately after the request distribution. Pinned snapshot is released before final truncate.', 'Event-loop probe flush is outside the timed window. Results are exploratory, one local run, not production capacity or physical write amplification.'] }, null, 2));
+    console.log(JSON.stringify({ format: 'pwce-sqlite-checkpoint-benchmark.v1', revision: process.env.PWCE_BENCH_REVISION ?? 'working-tree', node: process.version, platform: process.platform, history, syntheticStateSha256: createHash('sha256').update(JSON.stringify(initial)).digest('hex'), rows, notes: ['All profiles use WAL with FULL synchronization, the listed concurrency and identical synthetic initial state. No operational path or live target is used.', 'The 8-byte WAL salt diagnostic runs inside afterCommit for every measured commit in every profile; its overhead is included.', 'Default automatic checkpoint is 1000 pages. Salt changes count WAL reuse generations after automatic checkpoint; WAL peak is file footprint, not cumulative bytes written.', 'Pinned reader is a deliberately prolonged SQL snapshot, bounding checkpoint interference from a slow external backup; actual backup reader uses the same read-only createStateBackup path as the CLI in a separate process.', 'CPU is parent writer only; background backup CPU/RSS are reported separately. Backup overlap is computed from same-host monotonic epoch timestamps.', 'PASSIVE diagnostic checkpoint and final TRUNCATE costs are measured separately after the request distribution. Pinned snapshot is released before final truncate.', 'Event-loop probe flush is outside the timed window. Results are exploratory, one local run, not production capacity or physical write amplification.'] }, null, 2));
   } finally { await rm(directory, { recursive: true, force: true }); }
 }

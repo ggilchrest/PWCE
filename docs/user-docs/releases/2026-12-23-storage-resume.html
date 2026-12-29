@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Resume an interrupted storage transfer</title><link rel="stylesheet" href="../assets/docs.css"></head>
+<body><header class="doc-header"><a href="index.html">PWCE release notes</a><span class="doc-meta">2026-12-23 · Local recovery</span></header>
+<main><h1>Resume an interrupted storage transfer</h1>
+<h2>What changed</h2><p>Both copies stay closed while your operator moves records to the local database. If the transfer stops, the app checks the original files before it continues. Returning to the older format keeps your latest saved changes.</p>
+<h2>Why it matters</h2><p>A different copy cannot take the place of a half-finished transfer. Other work also gets time to run during long bursts of changes and backup checks.</p>
+<h2>What to test</h2><ul><li><a href="../qa/recover-local-candidate.html#resume-storage">Recover the local candidate</a> — Check an interrupted move, a competing writer and a new change after the first export.</li></ul>
+<h2>Where to read more</h2><p><a href="../manual/recover-local-candidate.html#resume-storage">If the transfer stops</a></p>
+<h2>Screenshots updated</h2><p>These changes apply to the local recovery commands. The screens are unchanged.</p>
+</main></body></html>

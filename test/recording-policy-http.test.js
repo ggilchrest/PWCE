@@ -30,8 +30,13 @@ test('recorder status is site-scoped, minimized, revision-current and truthful a
   const f = await recordingFixture(t, {recordingRuntime:{status:()=>snapshot}}); await f.request({operation:'save',input:recordingSettings});
   let data = await (await f.request()).json(); assert.equal(data.captureConnected,true); assert.equal(data.runtime.zones[0].status,'disabled'); assert.doesNotMatch(JSON.stringify(data.runtime),/private-native-name|raw secret/);
   await f.request({operation:'permission',input:{siteRef:'site.one',zoneRef:'zone.entry',permission:'recording',allowed:true,expectedRevision:1}});
-  snapshot.enabled=true; data=await(await f.request()).json(); assert.equal(data.runtime.zones[0].status,'awaitingPolicy');
-  snapshot.zones[0].policyRevision=2; snapshot.zones[0].status='awaitingFrames'; data=await(await f.request()).json(); assert.equal(data.runtime.zones[0].status,'awaitingFrames');
+  snapshot.enabled=true;
+  data=await(await f.request()).json();
+  assert.equal(data.runtime.zones[0].status,'disabled');
+  assert.equal(data.runtime.zones[0].evidenceKind,null);
+  await f.request({operation:'permission',input:{siteRef:'site.one',zoneRef:'zone.entry',permission:'observation',allowed:true,expectedRevision:2}});
+  data=await(await f.request()).json(); assert.equal(data.runtime.zones[0].status,'awaitingPolicy');
+  snapshot.zones[0].policyRevision=3; snapshot.zones[0].status='awaitingFrames'; data=await(await f.request()).json(); assert.equal(data.runtime.zones[0].status,'awaitingFrames');
   snapshot.zones.push({siteRef:'site.foreign',zoneRef:'zone.foreign',status:'running',privateDetails:'foreign secret'});
   snapshot.zones[0].status='running'; data=await(await f.request()).json(); assert.equal(data.runtime.zones.length,1);assert.equal(data.runtime.zones[0].status,'running');assert.doesNotMatch(JSON.stringify(data.runtime),/foreign/);
   snapshot.zones[0].evidenceKind='continuousClip'; data=await(await f.request()).json();assert.equal(data.runtime.zones[0].evidenceKind,'continuousClip');

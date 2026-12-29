@@ -1,0 +1,43 @@
+{
+  "values": [
+    {
+      "state": "qualified",
+      "spaceRef": "hall"
+    },
+    {
+      "state": "qualified",
+      "spaceRef": "shop",
+      "confidence": 0.91,
+      "confidenceMeaning": "associationProbability"
+    },
+    {
+      "state": "ambiguous"
+    },
+    {
+      "state": "unavailable"
+    }
+  ],
+  "invalid": [
+    {
+      "state": "ambiguous",
+      "spaceRef": "hall"
+    },
+    {
+      "state": "qualified",
+      "spaceRef": "hall",
+      "confidence": 1
+    },
+    {
+      "state": "qualified",
+      "spaceRef": "shop",
+      "confidence": 1.5,
+      "confidenceMeaning": "associationProbability"
+    },
+    {
+      "state": "qualified",
+      "spaceRef": "shop",
+      "confidence": 1,
+      "confidenceMeaning": "unspecified"
+    }
+  ]
+}

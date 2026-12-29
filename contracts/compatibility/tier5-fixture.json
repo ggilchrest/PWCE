@@ -1,0 +1,107 @@
+{
+  "schemaVersion": "1.0.0",
+  "source": "synthetic-loopback",
+  "epoch": "2027-01-07T21:55:00.000Z",
+  "worldRef": "world.personal.v1",
+  "executionEnvironmentRef": "test",
+  "principalRef": "agent.fixture",
+  "siteRefs": [
+    "home.one",
+    "home.two",
+    "home.empty"
+  ],
+  "sourceRefs": [
+    "fixture.one",
+    "fixture.conflict",
+    "fixture.two"
+  ],
+  "identity": {
+    "assistantRef": "assistant.synthetic",
+    "endpointRef": "endpoint.synthetic",
+    "participantRefs": [
+      "participant.one"
+    ],
+    "audienceRef": "audience.private"
+  },
+  "light": {
+    "siteRef": "home.one",
+    "targetEntityId": "light.fixture",
+    "parameters": {
+      "level": 0.4
+    }
+  },
+  "readings": [
+    {
+      "siteRef": "home.one",
+      "sourceRef": "fixture.one",
+      "externalEntityId": "sensor.sample",
+      "property": "state",
+      "value": false,
+      "ms": -1000,
+      "freshnessMs": 30000
+    },
+    {
+      "siteRef": "home.two",
+      "sourceRef": "fixture.two",
+      "externalEntityId": "sensor.sample",
+      "property": "state",
+      "value": true,
+      "ms": -1000,
+      "freshnessMs": 30000
+    },
+    {
+      "siteRef": "home.one",
+      "sourceRef": "fixture.one",
+      "externalEntityId": "sensor.conflict",
+      "property": "state",
+      "value": true,
+      "ms": -2000,
+      "freshnessMs": 30000
+    },
+    {
+      "siteRef": "home.one",
+      "sourceRef": "fixture.conflict",
+      "externalEntityId": "sensor.conflict",
+      "property": "state",
+      "value": false,
+      "ms": -2000,
+      "freshnessMs": 30000
+    },
+    {
+      "siteRef": "home.one",
+      "sourceRef": "fixture.one",
+      "externalEntityId": "sensor.history",
+      "property": "state",
+      "value": 0,
+      "ms": -20000,
+      "freshnessMs": 30000
+    },
+    {
+      "siteRef": "home.one",
+      "sourceRef": "fixture.one",
+      "externalEntityId": "sensor.history",
+      "property": "state",
+      "value": 1,
+      "ms": -10000,
+      "freshnessMs": 30000
+    },
+    {
+      "siteRef": "home.one",
+      "sourceRef": "fixture.one",
+      "externalEntityId": "sensor.history",
+      "property": "state",
+      "value": 2,
+      "ms": -5000,
+      "freshnessMs": 30000
+    },
+    {
+      "siteRef": "home.one",
+      "sourceRef": "fixture.one",
+      "externalEntityId": "person.fixture",
+      "property": "state",
+      "value": "shop",
+      "ms": -1000,
+      "freshnessMs": 30000
+    }
+  ]
+}

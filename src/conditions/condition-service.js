@@ -12,14 +12,19 @@ const ref=value=>typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.
 const canonical=value=>JSON.stringify(value,(_key,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.entries(item).sort(([a],[b])=>a.localeCompare(b))):item);
 const hash=value=>createHash('sha256').update(canonical(value)).digest('hex');
 const rank={info:0,warning:1,critical:2};
+const bindingKey=b=>hash([b.sourceRef,b.worldRef,b.siteRef,b.zoneRef]);
+const checksum=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+const positive=n=>Number.isSafeInteger(n)&&n>=1;
 const increment=n=>{if(!Number.isSafeInteger(n)||n<0||n>=Number.MAX_SAFE_INTEGER)throw fail('condition_revision_exhausted');return n+1;};
 
 /** Host-only qualified-source ingress. No HTTP request can enroll a source or
  * reach ingest. Configured bindings fix scope, evidence basis and severity cap;
  * the optional extension starts with no enabled source and causes no effects. */
 export class ConditionService {
- #store;#bindings=new Map();#now;#retention;#capacity;
- constructor({store,bindings=[],now=Date.now,eventRetention=500,maximumConditions=256}={}) {
+ #store;#bindings=new Map();#now;#retention;#capacity;#ordered;
+ constructor({store,bindings=[],now=Date.now,eventRetention=500,maximumConditions=256,ordered=false}={}) {
+  if(typeof ordered!=='boolean'||typeof now!=='function')throw fail('condition_configuration_invalid');
+  this.#ordered=ordered;
   if(!store||!Array.isArray(bindings)||!Number.isInteger(eventRetention)||eventRetention<1||eventRetention>10000||!Number.isInteger(maximumConditions)||maximumConditions<1||maximumConditions>1000)throw fail('condition_configuration_invalid');
   this.#store=store;this.#now=now;this.#retention=eventRetention;this.#capacity=maximumConditions;
   for(const input of bindings) {
@@ -36,13 +41,31 @@ export class ConditionService {
  }
  #state(state) {
   const s=state.urgentConditions??={version:1,sequence:0,conditions:{},events:[],dedup:{},acknowledgments:{}};
-  if(s.version!==1||!Number.isSafeInteger(s.sequence)||s.sequence<0||!s.conditions||Array.isArray(s.conditions)||!Array.isArray(s.events)||!s.dedup||Array.isArray(s.dedup)||!s.acknowledgments||Array.isArray(s.acknowledgments)||Object.keys(s.conditions).length>1000||s.events.length>10000||Object.keys(s.dedup).length>5000||Object.keys(s.acknowledgments).length>5000)throw fail('condition_custody_invalid',503);
+  if(![1,2].includes(s.version)||!Number.isSafeInteger(s.sequence)||s.sequence<0||!s.conditions||Array.isArray(s.conditions)||!Array.isArray(s.events)||!s.dedup||Array.isArray(s.dedup)||!s.acknowledgments||Array.isArray(s.acknowledgments)||Object.keys(s.conditions).length>1000||s.events.length>10000||Object.keys(s.dedup).length>5000||Object.keys(s.acknowledgments).length>5000)throw fail('condition_custody_invalid',503);
+  if(s.version===1&&(s.retiredEvents!==undefined||s.retired!==undefined||s.replay!==undefined||s.prunedThrough!==undefined))throw fail('condition_custody_invalid',503);
+  if(s.version===2){
+   if(!s.retired||!s.replay||!s.retiredEvents||Object.keys(s.retiredEvents).length>65536||[s.retired,s.replay,s.retiredEvents].some(value=>typeof value!=='object'||Array.isArray(value))||
+      !Number.isSafeInteger(s.prunedThrough)||s.prunedThrough<0||s.prunedThrough>s.sequence||
+      Object.keys(s.retired).length>65536||Object.keys(s.replay).length>1024)throw fail('condition_custody_invalid',503);
+   for(const [key,value] of Object.entries(s.replay)){
+    if(!checksum(key)||!value||!positive(value.throughSourceRevision)||!checksum(value.proofDigest)||!checksum(value.bindingDigest))throw fail('condition_custody_invalid',503);
+   }
+   for(const [id,source] of Object.entries(s.retiredEvents))
+    if(!checksum(id)||!checksum(source)||!Object.hasOwn(s.replay,source)||Object.hasOwn(s.dedup,id))throw fail('condition_custody_invalid',503);
+   for(const [key,row] of Object.entries(s.retired)){
+    if(!/^pwce:condition:[a-f0-9]{64}$/.test(key)||Object.hasOwn(s.conditions,key)||!row||
+       !positive(row.revision)||!positive(row.sourceRevision)||!checksum(row.sourceKey)||
+       !(s.replay[row.sourceKey]?.throughSourceRevision>=row.sourceRevision))throw fail('condition_custody_invalid',503);
+   }
+  }
   const validRecord=c=>c&&validCondition(this.#projection(c,this.#now()))&&ref(c.bindingRef)&&/^[a-f0-9]{64}$/.test(c.bindingDigest)&&Date.parse(c.freshUntil)<=Date.parse(c.expiresAt)&&((c.status==='open'&&['open','update'].includes(c.transition))||(c.status==='resolved'&&c.transition==='resolve')||(c.status==='expired'&&c.transition==='expire'));
   for(const [key,c]of Object.entries(s.conditions))if(!validRecord(c)||key!==c.conditionRef)throw fail('condition_custody_invalid',503);
   let previous=0;for(const event of s.events){const latest=s.conditions[event?.condition?.conditionRef];if(!event||!Number.isSafeInteger(event.cursor)||event.cursor<1||previous&&event.cursor!==previous+1||event.cursor>s.sequence||!validRecord(event.condition)||!latest||event.condition.revision>latest.revision||['sourceRef','worldRef','siteRef','zoneRef','eventClass','bindingRef','bindingDigest'].some(k=>event.condition[k]!==latest[k]))throw fail('condition_custody_invalid',503);previous=event.cursor;}
-  if(s.events.length?previous!==s.sequence:s.sequence!==0)throw fail('condition_custody_invalid',503);
-  for(const [key,d]of Object.entries(s.dedup))if(!/^[a-f0-9]{64}$/.test(key)||!d||!/^[a-f0-9]{64}$/.test(d.digest)||!Object.hasOwn(s.conditions,d.conditionRef))throw fail('condition_custody_invalid',503);
-  for(const [key,a]of Object.entries(s.acknowledgments))if(!/^[a-f0-9]{64}$/.test(key)||!a||!Object.hasOwn(s.conditions,a.conditionRef)||!Number.isSafeInteger(a.revision)||a.revision<1||a.revision>s.conditions[a.conditionRef].revision||!Number.isFinite(Date.parse(a.acknowledgedAt)))throw fail('condition_custody_invalid',503);
+  if(s.events.length?previous!==s.sequence||s.events[0].cursor<=(s.prunedThrough??0):s.sequence!==(s.prunedThrough??0))throw fail('condition_custody_invalid',503);
+  for(const [key,d]of Object.entries(s.dedup))if(!/^[a-f0-9]{64}$/.test(key)||!d||!/^[a-f0-9]{64}$/.test(d.digest)||!Object.hasOwn(s.conditions,d.conditionRef)||
+    d.sourceRevision!==undefined&&(!positive(d.sourceRevision)||d.sourceRevision>s.conditions[d.conditionRef].sourceRevision))
+    throw fail('condition_custody_invalid',503);
+  for(const [key,a]of Object.entries(s.acknowledgments))if(!/^[a-f0-9]{64}$/.test(key)||!a||(!Object.hasOwn(s.conditions,a.conditionRef)&&!Object.hasOwn(s.retired??{},a.conditionRef))||!Number.isSafeInteger(a.revision)||a.revision<1||a.revision>(s.conditions[a.conditionRef]??s.retired[a.conditionRef]).revision||!Number.isFinite(Date.parse(a.acknowledgedAt)))throw fail('condition_custody_invalid',503);
   return s;
  }
  #append(s,record) {
@@ -60,16 +83,95 @@ export class ConditionService {
    this.#append(s,next);
   }
  }
- async ingest(bindingRef,input) {
+ /** Host-only lifecycle. Bind ingress after validating the store and existing
+  * ownership. A restarted connector cannot declare old observations fresh. */
+ async recover(siteRefs){
+  const result=await writeState(this.#store,state=>{
+   if(!Array.isArray(siteRefs)||[...this.#bindings.values()].some(b=>b.worldRef!==state.worldRef||!siteRefs.includes(b.siteRef)))
+    throw fail('condition_binding_invalid',422);
+   const now=this.#now(),s=this.#state(state);
+   this.#expire(s,state.worldRef,now);
+   for(const b of this.#bindings.values())this.#suspend(s,b,now);
+   return {sequence:s.sequence,conditions:Object.keys(s.conditions).length};
+  });
+  return result.result;
+ }
+ #suspend(s,binding,now){
+  for(const c of Object.values(s.conditions)){
+   if(c.status!=='open'||c.bindingDigest!==binding.digest||c.qualification.state==='unavailable')continue;
+   this.#append(s,{...c,transition:'update',revision:increment(c.revision),updatedAt:new Date(now).toISOString(),
+    qualification:{...c.qualification,state:'unavailable',confidence:null,limitations:['This source is offline. A new reading is required.']}});
+  }
+ }
+ async suspend(bindingRef){
+  const binding=this.#bindings.get(bindingRef);
+  if(!binding)throw fail('condition_source_not_authorized',403);
+  return writeState(this.#store,state=>{
+   const now=this.#now(),s=this.#state(state);this.#expire(s,state.worldRef,now);
+   this.#suspend(s,binding,now);
+  });
+ }
+ /** An operator-bound, ordered source can attest its durable replay floor.
+  * This is never available through HTTP. v2 retains terminal identities and
+  * exact receipts. A v1-only writer must refuse a compacted store. */
+ async checkpoint(bindingRef,proof,{current=()=>true}={}){
+  const binding=this.#bindings.get(bindingRef);
+  if(!this.#ordered||!binding||!proof||Object.keys(proof).sort().join()!=='proofRef,throughSourceRevision'||
+     !positive(proof.throughSourceRevision)||!ref(proof.proofRef)||typeof current!=='function')
+    throw fail('condition_boundary_invalid',422);
+  const {throughSourceRevision:floor}=proof,key=bindingKey(binding),proofDigest=hash(proof);
+  const result=await writeState(this.#store,state=>{
+   if(current()!==true||state.worldRef!==binding.worldRef)throw fail('condition_boundary_unavailable',503);
+   const s=this.#state(state),prior=s.replay?.[key];
+   const records=Object.values(s.conditions).filter(c=>c.bindingDigest===binding.digest);
+   const highest=Math.max(prior?.throughSourceRevision??0,...records.map(c=>c.sourceRevision));
+   if(floor>highest||floor<(prior?.throughSourceRevision??0))throw fail('condition_boundary_invalid');
+   if(prior?.throughSourceRevision===floor){
+    if(prior.proofDigest!==proofDigest||prior.bindingDigest!==binding.digest)throw fail('condition_boundary_conflict');
+    return {retired:0,reclaimedEvents:0,throughSourceRevision:floor};
+   }
+   this.#expire(s,state.worldRef,this.#now());
+   const retired=new Set(records.map(c=>s.conditions[c.conditionRef]).filter(c=>c.status!=='open'&&c.sourceRevision<=floor).map(c=>c.conditionRef));
+   const reclaim=Object.entries(s.dedup).filter(([,d])=>s.conditions[d.conditionRef].bindingDigest===binding.digest&&
+     (retired.has(d.conditionRef)||d.sourceRevision<=floor));
+   if(Object.keys(s.retired??{}).length+retired.size>65536||Object.keys(s.retiredEvents??{}).length+reclaim.length>65536||
+      (!prior&&Object.keys(s.replay??{}).length>=1024))throw fail('condition_capacity_exceeded',503);
+   if(s.version===1)Object.assign(s,{version:2,replay:{},retired:{},retiredEvents:{},prunedThrough:0});
+   s.replay[key]={throughSourceRevision:floor,proofDigest,bindingDigest:binding.digest};
+   for(const [id]of reclaim){s.retiredEvents[id]=key;delete s.dedup[id];}
+   // Evict a prefix only. Consumers below it must establish a new baseline.
+   for(const {condition,cursor} of s.events)if(retired.has(condition.conditionRef))s.prunedThrough=cursor;
+   s.events=s.events.filter(e=>e.cursor>s.prunedThrough);
+   for(const id of retired){
+    const {revision,sourceRevision}=s.conditions[id];
+    s.retired[id]={revision,sourceRevision,sourceKey:key};
+    delete s.conditions[id];
+   }
+   if(current()!==true)throw fail('condition_boundary_unavailable',503);
+   return {retired:retired.size,reclaimedEvents:reclaim.length,throughSourceRevision:floor};
+  });
+  return result.result;
+ }
+ async ingest(bindingRef,input,{current=()=>true}={}) {
+  if(typeof current!=='function'||current()!==true)throw fail('condition_source_unavailable',503);
   if(!validInput(input))throw fail('condition_input_invalid',422);
   input=structuredClone(input);const binding=this.#bindings.get(bindingRef);
   if(!binding)throw fail('condition_source_not_authorized',403);
   const result=await writeState(this.#store, state=>{
    const now=this.#now(),s=this.#state(state);this.#expire(s,state.worldRef,now);
+   if(current()!==true)throw fail('condition_source_unavailable',503);
    if(binding.worldRef!==state.worldRef||!binding.eventClasses.includes(input.eventClass)||rank[input.severity]>rank[binding.maximumSeverity])throw fail('condition_source_not_authorized',403);
    const identity='pwce:condition:'+hash([binding.sourceRef,binding.worldRef,binding.siteRef,binding.zoneRef,input.conditionKey]);
    const eventKey=hash([binding.sourceRef,bindingRef,input.eventRef]),digest=hash(input),seen=s.dedup[eventKey];
    if(seen){if(seen.digest!==digest||seen.conditionRef!==identity)throw fail('condition_event_identity_conflict');return {duplicate:true,condition:this.#projection(s.conditions[identity],now)};}
+   if(s.retired&&Object.hasOwn(s.retired,identity))throw fail('condition_terminal');
+   const key=bindingKey(binding),floor=s.replay?.[key]?.throughSourceRevision??0;
+   if(this.#ordered||floor){
+    const highest=Object.values(s.conditions).reduce((n,c)=>c.sourceRef===binding.sourceRef&&c.worldRef===binding.worldRef&&
+      c.siteRef===binding.siteRef&&c.zoneRef===binding.zoneRef?Math.max(n,c.sourceRevision):n,floor);
+    if(input.sourceRevision<=highest)throw fail('condition_source_revision_stale');
+   }
+   if(s.retiredEvents&&Object.hasOwn(s.retiredEvents,eventKey))throw fail('condition_event_retired');
    const at=Date.parse(input.occurredAt),fresh=Date.parse(input.freshUntil),expires=Date.parse(input.expiresAt);
    if(at>now+500||now-at>binding.maximumInputAgeMs||fresh<=now||fresh<at||fresh>now+binding.maximumFreshnessMs||expires<fresh||expires>now+86400000)throw fail('condition_input_stale',422);
    const prior=s.conditions[identity];
@@ -80,7 +182,8 @@ export class ConditionService {
    if(!prior&&Object.keys(s.conditions).length>=this.#capacity||Object.keys(s.dedup).length>=5000)throw fail('condition_capacity_exceeded',503);
    const time=new Date(now).toISOString();
    const condition={conditionRef:identity,revision:prior?increment(prior.revision):1,sourceRef:binding.sourceRef,worldRef:binding.worldRef,siteRef:binding.siteRef,zoneRef:binding.zoneRef,eventClass:input.eventClass,sourceRevision:input.sourceRevision,status:input.transition==='resolve'?'resolved':'open',transition:input.transition,severity:input.severity,summary:input.summary,occurredAt:input.occurredAt,receivedAt:time,updatedAt:time,freshUntil:input.freshUntil,expiresAt:input.expiresAt,basis:binding.basis,qualification:input.qualification,bindingRef,bindingDigest:binding.digest};
-   this.#append(s,condition);s.dedup[eventKey]={digest,conditionRef:identity};
+   if(current()!==true)throw fail('condition_source_unavailable',503);
+   this.#append(s,condition);s.dedup[eventKey]={digest,conditionRef:identity,sourceRevision:input.sourceRevision};
    return {duplicate:false,condition:this.#projection(condition,now)};
   });
   return result.result;

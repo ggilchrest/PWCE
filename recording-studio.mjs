@@ -11,7 +11,7 @@ import { RecordingPolicyService } from './src/incidents/recording-policy.js';
  */
 export async function createRecordingStudio({
   store, service, env = {}, directory, quotaBytes, automatic = true,
-  incidentMediaPrincipals = [], connectRecorder
+  incidentMediaPrincipals = [], connectRecorder, conditionSource, projectionSources, objectProfile
 } = {}) {
   if (!store) throw new TypeError('An explicit PWCE store is required');
   if (connectRecorder !== undefined && typeof connectRecorder !== 'function') {
@@ -38,15 +38,7 @@ export async function createRecordingStudio({
     const hostRetired = (async () => host?.close?.())();
     void (async () => {
       const cleanup = [hostRetired];
-      if (studio?.server) {
-        cleanup.push(new Promise((resolve, reject) => {
-          studio.server.close(error => {
-            if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') reject(error);
-            else resolve();
-          });
-          studio.server.closeAllConnections();
-        }));
-      }
+      if (studio) cleanup.push(studio.close());
       if (starting) cleanup.push(starting.catch(() => {}));
       const failures = (await Promise.allSettled(cleanup))
         .filter(result => result.status === 'rejected').map(result => result.reason);
@@ -67,7 +59,7 @@ export async function createRecordingStudio({
     incidents = new IncidentService({ directory, recorder: host, quotaBytes, automatic });
     await incidents.followRecordingPolicies(policies);
     studio = await createStudioHttpServer({
-      store, service, env, incidents, incidentMediaPrincipals,
+      store, service, env, conditionSource, projectionSources, objectProfile, incidents, incidentMediaPrincipals,
       recordingPolicySource: policies, recordingRuntime: host
     });
     studio.server.once('close', () => { void close().catch(() => {}); });

@@ -30,8 +30,13 @@ function decodeCursor(cursor, key, stateRevision) {
   if (cursor === undefined) return 0;
   if (typeof cursor !== "string" || cursor.length > 512) throw queryError("invalid_request", "query cursor is invalid");
   let decoded;
-  try { decoded = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")); } catch { throw queryError("invalid_request", "query cursor is invalid"); }
-  if (decoded?.version !== 1 || decoded.key !== key || !Number.isInteger(decoded.offset) || decoded.offset < 0) throw queryError("invalid_request", "query cursor does not match this query");
+  try {
+    const bytes = Buffer.from(cursor, "base64url");
+    if (bytes.toString("base64url") !== cursor) throw Error();
+    decoded = JSON.parse(new TextDecoder("utf-8", { fatal:true }).decode(bytes));
+  } catch { throw queryError("invalid_request", "query cursor is invalid"); }
+  if (decoded?.version !== 1 || !Number.isSafeInteger(decoded.offset) || decoded.offset < 0 ||
+      (decoded.key !== key && decoded.key !== compactKey(key))) throw queryError("invalid_request", "query cursor does not match this query");
   if (decoded.sourceRevision !== stateRevision) throw queryError("cursor_stale", "query cursor is stale");
   return decoded.offset;
 }
@@ -45,21 +50,32 @@ function sourceRevision(observations) {
   return createHash("sha256").update(JSON.stringify(relevant)).digest("hex");
 }
 
+const compactKey = key => "sha256:" + createHash("sha256").update(key).digest("hex");
 function encodeCursor(key, offset, sourceRevision) {
-  return Buffer.from(JSON.stringify({ version: 1, key, offset, sourceRevision })).toString("base64url");
+  const encode = key => Buffer.from(JSON.stringify({ version: 1, key, offset, sourceRevision })).toString("base64url");
+  // Existing usable cursors retain their exact bytes. Long UTF-8 selectors
+  // previously produced an opaque cursor too large for the next request.
+  const original = encode(key);
+  return original.length <= 512 ? original : encode(compactKey(key));
 }
 
 function boundaryTime(value, label) {
   if (value === undefined) return undefined;
+  const invalid = () => { throw queryError("invalid_request", label + " must be a valid timestamp with an explicit time zone"); };
+  if (typeof value !== "string" || value.length > 40) invalid();
+  const match = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3}0*)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  // Date.parse silently rolls an impossible day into the following month.
+  // The store has millisecond precision. Never round a requested instant.
+  const calendar = match && new Date(match[1]+"T00:00:00Z");
   const parsed = new Date(value);
-  if (Number.isNaN(parsed.valueOf())) throw new Error(`${label} must be a valid timestamp`);
+  if (!calendar || !Number.isFinite(calendar.valueOf()) || calendar.toISOString().slice(0,10) !== match[1] ||
+      !Number.isFinite(parsed.valueOf()) || parsed.toISOString().length !== 24) invalid();
   return parsed.toISOString();
 }
 
 function historyFromState(state, input) {
   const observations = matchingHistory(state, input);
-  const from = boundaryTime(input.from, "from");
-  const to = boundaryTime(input.to, "to");
+  const {from,to} = input;
   const bounded = observations.filter((observation) => (!from || observation.eventTime >= from) && (!to || observation.eventTime <= to));
   const limit = boundedLimit(input.limit);
   const key = `${input.siteRef}::${input.externalEntityId}::${input.property}::${from ?? ""}::${to ?? ""}`;
@@ -80,8 +96,9 @@ function summarizeObservation(observation) {
 }
 
 async function historyFromStore(store, input, includeLatest = false) {
-  if (!store.historyPage) return historyFromState(await store.load(), input);
   const from = boundaryTime(input.from, 'from'), to = boundaryTime(input.to, 'to');
+  if (from && to && from > to) throw queryError("invalid_request","from must not follow to");
+  if (!store.historyPage) return historyFromState(await store.load(), { ...input, from, to });
   const limit = boundedLimit(input.limit);
   const key = `${input.siteRef}::${input.externalEntityId}::${input.property}::${from ?? ''}::${to ?? ''}`;
   const page = await store.historyPage({ ...input, from, to, limit, includeLatest }, revision => decodeCursor(input.cursor, key, revision));
@@ -116,11 +133,11 @@ export async function explainCurrent(store, input, { now = () => new Date() } = 
   if (store.currentEvidence) {
     const { projection, revision } = await store.currentEvidence(input);
     if (!projection) return { status: 'unknown', sourceRevision: revision, reason: 'no_accepted_observation', limitations: ['No accepted Observation supports this query.'] };
-    return { ...qualifyProjection(projection, now()), sourceRevision: revision };
+    return { ...qualifyProjection(projection, now(), store), sourceRevision: revision };
   }
   const state = await store.load();
   const key = `${entityRef(input.siteRef, input.externalEntityId)}::${input.property}`;
   const projection = state.projections[key];
   if (!projection) return { status: "unknown", sourceRevision: sourceRevision(matchingHistory(state, input)), reason: "no_accepted_observation", limitations: ["No accepted Observation supports this query."] };
-  return { ...qualifyProjection(projection, now()), sourceRevision: sourceRevision(matchingHistory(state, input)) };
+  return { ...qualifyProjection(projection, now(), store), sourceRevision: sourceRevision(matchingHistory(state, input)) };
 }

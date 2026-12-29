@@ -42,7 +42,18 @@ function validateSettings(input) {
 }
 
 function runtimeSnapshot(state) {
-  return policies(state).map(record => ({...structuredClone(record), sourceAvailable: Boolean(state.sites[record.siteRef] && state.sources[record.sourceRef]?.siteRef === record.siteRef && ['configured', 'online', 'available'].includes(state.sources[record.sourceRef].status))}));
+  return policies(state).map(record => {
+    const source = state.sources[record.sourceRef];
+    // Some older sites predate numeric source revisions. Keep the stable
+    // selection fingerprint opaque and exclude high frequency observations.
+    const sourceRevision = source?.revision === undefined
+      ? 'legacy.' + digest(JSON.stringify([record.siteRef, record.sourceRef, source?.registrationVersion,
+        source?.configurationVersion, source?.providerRef, source?.normalizationProfileRef])).slice(0, 32)
+      : Number.isSafeInteger(source.revision) && source.revision > 0 ? source.revision : null;
+    return {...structuredClone(record), sourceRevision, sourceAvailable: Boolean(
+      sourceRevision && state.sites[record.siteRef] && source?.siteRef === record.siteRef &&
+      ['configured', 'online', 'available'].includes(source.status))};
+  });
 }
 
 /** PWCE-owned durable policy intent. This service never opens a device. The

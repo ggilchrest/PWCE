@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Keep newer decisions during recovery</title><link rel="stylesheet" href="../assets/docs.css"></head>
+<body><header class="doc-header"><a href="index.html">PWCE release notes</a><span class="doc-meta">2026-12-23 · Local recovery</span></header>
+<main><h1>Keep newer decisions during recovery</h1>
+<h2>What changed</h2><p>Connected recovery checks your backup against the current actions and approvals. If they differ, recovery stops so you can keep your latest records.</p>
+<h2>Why it matters</h2><p>An action may finish while a backup is running. You need to know the result before deciding what to do next.</p>
+<h2>What to test</h2><ul><li><a href="../qa/recover-local-candidate.html#newer-actions">Check the latest action result</a> with an older backup, a later approval and a fresh copy in both storage formats.</li></ul>
+<h2>Where to read more</h2><p><a href="../manual/recover-local-candidate.html#newer-actions">If an action changed after your backup</a></p>
+<h2>Screenshots updated</h2><p>The recovery checks run in the background. No screens changed.</p>
+</main></body></html>

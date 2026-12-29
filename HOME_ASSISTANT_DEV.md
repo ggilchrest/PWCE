@@ -76,3 +76,34 @@ docker compose -f docker-compose.dev.yml down
 ```
 
 The ignored `.dev/home-assistant/` directory is retained so onboarding and local state survive a normal stop. Remove it manually when you intentionally want a clean Home Assistant instance.
+
+## Selected observations and source lifetimes
+
+Studio can read up to 128 explicitly configured entity bindings. Supply a JSON array in
+`PWCE_STUDIO_BINDINGS` outside version control. Each configured Home Assistant source
+needs at least one binding. One entity can supply one named state property per site.
+Without this array, the existing `PWCE_STUDIO_ENTITY` (default `light.kitchen_lights`)
+is used with property `state` on each configured site. Unselected live events are ignored.
+Additional sites remain read-only.
+
+Example for a disposable fixture
+
+```json
+[{"siteRef":"home.one","sourceRef":"ha.home.one","externalEntityId":"person.fixture","property":"state"}]
+```
+
+Set `PWCE_HA_FRESHNESS_RULES` to a JSON array of the same exact identity fields plus
+a positive integer `freshnessMs` (at most 86400000). For example, the test fixture uses
+
+```json
+[{"siteRef":"home.one","sourceRef":"ha.home.one","externalEntityId":"person.fixture","property":"state","freshnessMs":30000}]
+```
+
+The fixture duration is not a default. A rule declares how long the source can support
+a reading. It never grants access or identifies a person. A general home or device state
+is insufficient for room routing. Use only an approved, person-specific projection with
+a separately reviewed mapping. Missing rules leave freshness unknown. Duplicate keys,
+wildcards and inconsistent site ownership invalidate the configuration. Apply a policy
+change by restarting the source. New observations retain the original event time and the
+new rule revision. Older observations stay historical. A live connection becomes ready
+only after a matching update subscription and the required state refresh.

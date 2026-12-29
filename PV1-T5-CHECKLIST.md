@@ -8,6 +8,22 @@ Status: `in_progress`
 
 This checklist records the exact current Lifestream integration boundary without claiming Lifestream product, voice-provider, or production acceptance. Core PWCE bundle pinning and a Lifestream consumer handshake are verified at the revisions below; full integrated acceptance remains open.
 
+## Tier 5 paired software qualification — 2026-12-23
+
+Status `verified` for synthetic loopback transport only. The independently rebuilt pair used PWCE `5586ec0a6277c437602a31fe8812d8ebb8d1dfa2`, Lifestream `6df011d592f00eeb42b6fdea8144f76f68c2fd97` and composition `a7e0f92317763cdf0d23673c056ae59c06dd7c21`. Run `7046e11d-612f-47f9-b573-dd6b303b5ff9` passed all 80 [declared cases](contracts/compatibility/tier5-cases.json) across 24 operation and target combinations. Each checked the same [synthetic inputs](contracts/compatibility/tier5-fixture.json). The external Gateway lock has SHA-256 `ea785ab8d57e49641816d3a2628715bf3cc2d1eb1061b82fbe5e84f2ccab54ba`. Six altered copies were refused. The original still passed.
+
+Run `npm run qualify:gateway` from composition's `orchestration` directory with both owner roots, the full three revisions and an unused external output directory. The runner compares public source bytes, regenerates the core bundle and selected consumer pins in fresh offline builds, then starts separate authenticated HTTP clients and hosts. The first target uses a deterministic dispatch fixture with disposable JSON. The second runs Studio HTTP with a disposable SQLite file. Both use synthetic observations, grants and counted effects. Scope includes historical grant recovery, replay to live updates, exact review, wire loss and original-action lookup after restart. No home devices were contacted.
+
+Earlier working-tree runs initially failed 26 cases because a new binding interpreted a retired grant notice as current, and one test conflated a changed approval with conflicting reuse. Both revised working-tree runs passed at this owner pair. A new source or profile selection requires a fresh lock. Keep separate claims for optional features, installed providers, physical effects, listening, Human acceptance and deployment.
+
+## Tier 5 evidence guard — 2026-12-23
+
+The [published case list](contracts/compatibility/tier5-cases.json) declares forty assertions for each of two isolated targets. Run `npm run validate:compatibility -- /path/to/gateway.lock.json --tier5 /path/to/expected-pins.json` with expected pins generated independently from the selected checkouts. The existing command without `--tier5` continues to interpret historical locks.
+
+The strict mode checks the published lock schema before comparing the exact operation set, consumer mapping, producer fixture bytes, required extension identities and immutable revision pair. It reads `fixtures.json`, `run.json` and the eighty bounded case receipts from the lock's directory. Each result has an independent operation, case, target, observed outcome and timing. A required case must pass, including expected refusals. A missing file, changed body, unrecognized assertion, stale run, invalid pin, failed case or deferred case prevents qualification.
+
+The initial validator regression exercised a synthetic lock, including negative mutations, and reproduced the published bundle without byte changes. This stage alone cannot establish a passing transport matrix. The recorded environment excludes field deployment, physical sources, remote targets, Human approval and production operation.
+
 ## Current reconciliation — 2026-09-18
 
 Inspected producer `86a899b` and Lifestream `448c6e9`. T0–T4 retain their recorded `passed` tier claims. T5 is still in progress, but the implementation is no longer limited to bundle pinning and a handshake. No live Home Assistant action, service change or fresh acceptance test was performed by this documentation update.

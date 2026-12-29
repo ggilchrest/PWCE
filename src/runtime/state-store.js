@@ -35,6 +35,7 @@ export function migrateState(input) {
 export class StateStore {
   #path;
   #state;
+  #readOnly;
   #listeners = new Set();
   #transactionQueue = Promise.resolve();
 
@@ -42,17 +43,19 @@ export class StateStore {
     if (backend === 'sqlite') return new SQLiteStateStore({ path, state, ...options });
     if (!path && !state) throw new Error("StateStore requires path or state");
     this.#path = path;
+    this.#readOnly = options.readOnly === true;
     this.#state = state ? migrateState(structuredClone(state)) : null;
   }
 
   async load() {
     if (this.#path && existsSync(`${this.#path}.sqlite-migrated.json`)) throw new Error('state_json_already_migrated');
+    if(this.#path && existsSync(this.#path+'.migration.lock'))throw new Error('state_json_migration_fenced');
     if(this.#path && existsSync(join(dirname(this.#path),"restore-quarantine.json")))throw new Error("Restored PWCE custody is quarantined; review fresh authority and source bindings before live use");
     if (this.#state) return structuredClone(this.#state);
     try {
       this.#state = migrateState(JSON.parse(await readFile(this.#path, "utf8")));
     } catch (error) {
-      if (error.code !== "ENOENT") throw error;
+      if (error.code !== "ENOENT" || this.#readOnly) throw error;
       this.#state = emptyState();
       await this.save();
     }
@@ -60,6 +63,7 @@ export class StateStore {
   }
 
   async save() {
+    if (this.#readOnly) throw new Error("JSON state is read-only");
     if (!this.#state) throw new Error("state is not loaded");
     await this.#persist(this.#state);
   }
@@ -81,6 +85,7 @@ export class StateStore {
   }
 
   transaction(mutator, { returnState = true } = {}) {
+    if (this.#readOnly) return Promise.reject(new Error("JSON state is read-only"));
     const operation = this.#transactionQueue.then(async () => {
       const state = await this.load();
       const next = structuredClone(state);

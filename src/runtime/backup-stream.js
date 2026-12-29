@@ -1,3 +1,4 @@
+import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, lstat, mkdir, open, opendir, readFile, readdir, readlink, rename, rmdir, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -74,7 +75,7 @@ async function* fragments(snapshot, pretty, signal) {
 // the original byte order. Node's incremental SHA owns all digest state.
 export async function digestSnapshot(snapshot, signal) {
   const hash = createHash('sha256');
-  let chunks = [], length = 0;
+  let chunks = [], length = 0, yieldAt = performance.now() + 8;
   function flush() {
     if (!length) return;
     hash.update(Buffer.concat(chunks, length));
@@ -85,7 +86,16 @@ export async function digestSnapshot(snapshot, signal) {
     for (let offset = 0; offset < buffer.length;) {
       const size = Math.min(BATCH_BYTES - length, buffer.length - offset);
       chunks.push(buffer.subarray(offset, offset + size)); length += size; offset += size;
-      if (length === BATCH_BYTES) flush();
+      if (length === BATCH_BYTES) {
+        flush();
+        // Let the host process cancellation and unrelated calls while the
+        // dedicated reader retains the same ordered, read-only snapshot.
+        if (performance.now() >= yieldAt) {
+          await yieldToIO();
+          signal?.throwIfAborted();
+          yieldAt = performance.now() + 8;
+        }
+      }
     }
   }
   flush();

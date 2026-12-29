@@ -1,6 +1,6 @@
 import { writeSync, appendFileSync } from 'node:fs';
 import { SQLiteStateStore } from '../../src/runtime/sqlite-state-store.js';
-import { migrateJSONToSQLite } from '../../src/runtime/sqlite-migration.js';
+import { migrateJSONToSQLite,rollbackSQLiteToJSON } from '../../src/runtime/sqlite-migration.js';
 import { emptyState } from '../../src/runtime/state-store.js';
 import { registerSite, registerSource } from '../../src/domain/identity.js';
 import { ingestObservation } from '../../src/domain/observation-service.js';
@@ -13,6 +13,7 @@ const [mode,path,extra,phase]=process.argv.slice(2);
 if(mode){
   const crash=()=>{writeSync(1,'CRASH_POINT\n');process.kill(process.pid,'SIGKILL');};
   if(mode==='restore') await restoreStateBackup(path,extra,{backend:'sqlite',onPhase:async current=>{if(current===phase)crash();}});
+  else if(mode==='rollback') await rollbackSQLiteToJSON(path,extra,{offline:true,onPhase:async current=>{if(current===phase)crash();}});
   else if(mode==='migration') await migrateJSONToSQLite(path,extra,{offline:true,onPhase:async current=>{if(current===phase)crash();}});
   else {
     let armed=false;

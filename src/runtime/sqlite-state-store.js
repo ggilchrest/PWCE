@@ -1,3 +1,4 @@
+import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
@@ -25,6 +26,7 @@ export class SQLiteStateStore {
   #db; #path; #token = randomUUID(); #queue = Promise.resolve(); #closed = false; #closing = false; #closePromise;
   #listeners = new Set(); #commitListeners = new Set(); #eventClock;
   #statements = new Map(); #historyDigests = new Map(); #pageBoundaries = new Map(); #materialDigest; #prefix; #prefixCount = 0;
+  #yieldAt = 0;
   #pending = 0; #maxPending; #beforeCommit; #afterCommit; #readOnly; #recoveryRequired;
   #metrics = { commits: 0, rowsRead: 0, rowsWritten: 0, logicalBytesWritten: 0, walAppendBytes: 0, peakQueueDepth: 0 };
 
@@ -111,6 +113,7 @@ export class SQLiteStateStore {
   }
 
   #quarantine() {
+    if (this.#path !== ':memory:' && existsSync(this.#path+'.migration.lock')) throw failure('state_publication_pending');
     if (this.#path !== ':memory:' && existsSync(join(dirname(this.#path), 'restore-quarantine.json'))) throw failure('restore_quarantined');
     if (this.#path !== ':memory:' && existsSync(`${this.#path}.rolled-back.json`)) throw failure('state_rolled_back');
   }
@@ -323,6 +326,14 @@ export class SQLiteStateStore {
     if (this.#pending >= this.#maxPending) return Promise.reject(Object.assign(failure('state_writer_busy'), { statusCode: 503 }));
     this.#pending++; this.#metrics.peakQueueDepth = Math.max(this.#metrics.peakQueueDepth, this.#pending);
     const operation = this.#queue.then(async () => {
+      // Promise continuations can monopolize a turn even when each query
+      // is fast. Keep the FIFO slot across a yield, before opening a draft
+      // or SQL transaction. Never yield inside the synchronous commit.
+      if (!this.#yieldAt) this.#yieldAt = performance.now() + 8;
+      else if (performance.now() >= this.#yieldAt) {
+        await yieldToIO();
+        this.#yieldAt = performance.now() + 8;
+      }
       this.#assertOpen(true);
       const metadata = this.#all('SELECT key,position FROM metadata ORDER BY position');
       const metadataByKey = new Map(metadata.map(row => [row.key,row]));

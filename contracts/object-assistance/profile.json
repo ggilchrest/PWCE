@@ -1,0 +1,38 @@
+{
+  "profileId": "pwce-object-assistance.v1",
+  "profileVersion": "1.0.1",
+  "bundleId": "pwce-object-assistance.bundle.v1",
+  "bundleVersion": "1.0.1",
+  "requires": {
+    "bundleId": "pwce-agent-gateway.bundle.v1",
+    "bundleDigest": "32c555ba675b61b4c1ec82245e314a8f6ca537484defbeb48b9fe1b6bdf4e2e2"
+  },
+  "routes": {
+    "bundle": "/gateway/v1/objects/bundle",
+    "request": "/gateway/v1/objects",
+    "dispatch": "/gateway/v1/objects/dispatch"
+  },
+  "authentication": {
+    "agentBearerRequired": true,
+    "authorityContextRequired": true,
+    "contractHeader": "X-PWCE-Object-Contract",
+    "dispatcherHeader": "X-PWCE-Dispatcher-Token",
+    "separateDispatcher": true,
+    "browserDispatch": false
+  },
+  "maximumRequestBytes": 16384,
+  "maximumResponseBytes": 65536,
+  "maximumWatches": 16,
+  "maximumTemporaryFrames": 8,
+  "maximumMediaLifetimeMs": 30000,
+  "maximumFrameBytes": 2097152,
+  "maximumReviewMs": 30000,
+  "semantics": {
+    "default": "Disabled. Use an explicitly configured integration and the current private principal, Assistant, single participant, endpoint, audience, World, environment and site.",
+    "digest": "Use SHA-256 over UTF-8 JSON with recursively sorted UTF-16 object keys, original array order and JSON.stringify primitives. The snapshot digest omits only snapshotDigest. The request digest covers [ownerBinding, proposalInput, targets, candidates, disposition]. The producer separately compares the original evidence before admission and at enrollment commit.",
+    "viewer": "Opaque references require current authorization. A watch is only a hint to repeat an authorized read. No image, path or token is returned.",
+    "identity": "Approval must match the original scope, snapshot and action digest. Use the trusted dispatcher once and check the original action after uncertainty.",
+    "interpretation": "A visual candidate is unconfirmed. It cannot authenticate a person or select a memory owner. Interpret locally only for the declared purpose.",
+    "search": "Search only permitted spaces and sources within the approved budgets. A missed detection never proves absence."
+  }
+}
