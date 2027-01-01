@@ -2,7 +2,8 @@ import { mkdir, readFile } from "node:fs/promises";
 import { existsSync, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { readState } from '../runtime/storage-operations.js';
 import { createServer } from "node:http";
-import { basename, dirname, extname, join, resolve, toNamespacedPath } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import {windowsStoragePathKey} from "./storage-path-key.js";
 import { fileURLToPath } from "node:url";
 import { StateStore } from "../runtime/state-store.js";
 import { getHealth } from "../runtime/health.js";
@@ -27,12 +28,7 @@ const storageDirectory = join(root, ".dev", "pwce");
 const defaultSQLitePath = join(storageDirectory, "state.sqlite");
 const legacyJSONPath = join(storageDirectory, "state.json");
 
-function storagePathKey(path) {
-  if (process.platform !== 'win32') return path;
-  // SQLite can remove trailing periods and spaces even after a namespace
-  // prefix. Compare the reserved names with those Windows aliases folded.
-  return toNamespacedPath(path).replace(/^(\\\\)\.\\/, '$1?\\').replace(/[ .]+(?=\\|$)/g, '').toLowerCase();
-}
+const storagePathKey = process.platform === 'win32' ? windowsStoragePathKey : path => path;
 
 const reservedStoragePaths = new Map([
   [basename(storagePathKey(defaultSQLitePath)), { backend: 'sqlite', path: defaultSQLitePath }],

@@ -63,7 +63,7 @@ export async function seedState(store, count, now, source, seedFields = {}) {
 }
 
 // Keep the reporter's event source and transaction return shape at its owner.
-export function trackTransactions(store, detachedEvent, subscribeCommits = false) {
+export function trackTransactions(store, observeEvents = false) {
   let pending = 0, peakQueueDepth = 0, transactionCount = 0;
   let committedEvents = 0, expectedEvents = 0;
   const eventWaiters = [], inFlight = new Set();
@@ -71,15 +71,29 @@ export function trackTransactions(store, detachedEvent, subscribeCommits = false
     committedEvents += count;
     for (const waiter of [...eventWaiters]) if (committedEvents >= waiter.goal) { eventWaiters.splice(eventWaiters.indexOf(waiter), 1); waiter.resolve(); }
   };
-  const removeCounter = subscribeCommits ? store.subscribeCommits?.(commit => recordEvents(commit.events.length)) : undefined;
+  // A compact transaction can omit state even for a successful write.
+  // Count published events at commit time, never by assuming a particular
+  // transaction result shape. JSON publishes the previous and next state.
+  let removeCounter;
+  if (observeEvents) {
+    removeCounter = store.subscribeCommits
+      ? store.subscribeCommits(commit => recordEvents(commit.events.length))
+      : store.subscribe((state, _result, previous) => {
+          const first = previous.audit.length;
+          let appended = 0;
+          for (let i = first; i < state.audit.length; i++) {
+            if (state.audit[i].type === 'gateway.event') appended++;
+          }
+          if (appended > 0) recordEvents(appended);
+        });
+  }
   const transact = store.transaction.bind(store);
   store.transaction = (...args) => {
     pending++; transactionCount++; peakQueueDepth = Math.max(peakQueueDepth, pending);
     const operation = transact(...args);
     inFlight.add(operation);
-    operation.then(outcome => {
+    operation.then(() => {
       pending--; inFlight.delete(operation);
-      if (detachedEvent(outcome)) recordEvents(1);
     }, error => {
       pending--; inFlight.delete(operation);
       for (const waiter of eventWaiters.splice(0)) waiter.reject(error);

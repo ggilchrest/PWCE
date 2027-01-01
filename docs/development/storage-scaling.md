@@ -91,6 +91,22 @@ npm run validate
 
 The new `benchmark-sqlite-storage.mjs` compares the original source against this candidate using identical synthetic dimensions and durable acknowledgement: the original JSON path gets file fsync, rename and parent-directory fsync; SQLite uses WAL FULL. Earlier v1 SQLite event-loop zeros had no timer samples and must be treated as unmeasured. The v2 harness arms a 1ms heartbeat before work and flushes it after the timed window, reports its sample count, and uses null when no sample exists. A synchronous batch can block that timer for its entire duration even when individual request latency is small. `benchmark-sqlite-checkpoints.mjs` measures default 1,000-page automatic checkpoints, a pinned snapshot and a separate-process backup using only disposable synthetic files. Its post-work PASSIVE and TRUNCATE costs are reported separately; WAL salt changes verify that automatic checkpoint reuse was actually exercised.
 
+The legacy benchmark always selects the JSON backend. The durable benchmark uses `PWCE_BENCH_BACKEND` to select JSON or SQLite independently of the Studio setting. For gateway ingestion, the harness counts only committed events. The JSON commit listener observes state changes, so run both revisions with the same version of the harness.
+
+### Compare two recorded runs
+
+See the [29 December comparison](storage-characterization-2026-12-29.md) for the current local measurements, including the longest observed delays during backup and queue pressure.
+
+Use two reports from the same harness, backend, durability policy and workload dimensions. For example, run this from the PWCE checkout.
+
+```sh
+node scripts/compare-storage-benchmarks.mjs "$REFERENCE_STORAGE_JSON" "$CANDIDATE_STORAGE_JSON"
+```
+
+Check the comparison's backend, durability description, source revisions and sample count. Version 2 reports must contain matching starting state digests for every history size. Cold start times, the longest request and the maximum event loop delay appear separately for both runs. A missing timer observation stays null. The original JSON benchmark has no starting state digest or comparable cold timing data.
+
+The command refuses incomplete or duplicated workloads, rejected version 2 requests and differences in the amount of work. A ratio is unavailable when the measured denominator rounds to zero. These are local measurements. Test crash recovery and choose deployment objectives separately.
+
 ## Limits
 
 - Individual SQLite operations are synchronous. The queue lets other callbacks run between commits after about 8 ms of work, with no yield within a SQL write transaction. The streaming digest makes the same check between complete 128 KiB batches. These are scheduling intervals. They do not bound a single synchronous query, filesystem wait or overloaded host.

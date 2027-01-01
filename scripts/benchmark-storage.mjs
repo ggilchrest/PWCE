@@ -26,7 +26,7 @@ validateDimensions(args);
 const now = () => new Date('2026-01-02T00:00:00.000Z');
 
 async function seed(count) {
-  return seedState(new StateStore({ state: emptyState() }), count, now, domain);
+  return seedState(new StateStore({ state: emptyState(), backend: 'json' }), count, now, domain);
 }
 
 const directory = await fs.mkdtemp(join(tmpdir(), 'pwce-storage-benchmark-'));
@@ -37,9 +37,9 @@ try {
     for (const concurrency of concurrencies) {
       for (const workload of catalog) {
         const path = join(directory, `${history}-${concurrency}-${workload}.json`);
-        const store = new StateStore({ path, state: initial });
+        const store = new StateStore({ path, state: initial, backend: 'json' });
         await store.save();
-        const tracker = trackTransactions(store, outcome => outcome.state.audit.at(-1)?.type === 'gateway.event');
+        const tracker = trackTransactions(store, workload === 'gatewayIngest');
         const { drain } = tracker;
         const subscriberCounter = trackSubscribers(workload, subscribers, callback => store.subscribe(callback));
         const { gateway, authority } = await setupGateway(workload, store, domain.GatewayService, now, drain);
@@ -57,12 +57,12 @@ try {
         memory.stop(); loopDelay.disable();
         const memoryStats = memory.summary();
         rows.push({ history, concurrency, workload, samples, subscribers: workload === 'subscribers' ? subscribers : 0, ...summarizeRequests(measured, samples), ...memoryStats, peakQueueDepth: tracker.peakQueueDepth, transactionCount: tracker.transactionCount, bytesWritten: writeBytes - writesStart, writeCalls: writeCalls - callsStart, subscriberDeliveries: subscriberCounter.delivered, eventLoopDelayMaxMs: round(loopDelay.max / 1e6) });
-        subscriberCounter.close(); gateway?.close();
+        subscriberCounter.close(); tracker.removeCounter?.(); gateway?.close();
         process.stderr.write(`${history} ${concurrency} ${workload}: ${rows.at(-1).p95Ms}ms p95\n`);
       }
     }
   }
-  process.stdout.write(JSON.stringify({ format: 'pwce-storage-benchmark.v1', revision: process.env.PWCE_BENCH_REVISION ?? 'working-tree', node: process.version, platform: process.platform, arch: process.arch, durability: 'existing JSON writeFile+rename; no fsync; identical before and after', dimensions: { histories, concurrencies, samples, subscribers }, notes: ['Queue depth counts pending plus running store transactions.', 'Bytes count completed writeFile payloads, not physical device writes or filesystem metadata.', 'RSS/heap are sampled and process-wide; synchronous peaks may be missed.', 'Concurrent request latency includes waiting for the single writer.', 'Pagination workload includes first and second page.', 'Gateway ingest includes draining asynchronous event persistence.', 'Synthetic fixtures only; no network targets or production data.'], rows }, null, 2) + '\n');
+  process.stdout.write(JSON.stringify({ format: 'pwce-storage-benchmark.v1', revision: process.env.PWCE_BENCH_REVISION ?? 'working-tree', node: process.version, platform: process.platform, arch: process.arch, durability: 'existing JSON writeFile+rename; no fsync; identical before and after', dimensions: { histories, concurrencies, samples, subscribers }, notes: ['JSON gateway ingestion counts newly appended events through an independent commit listener. Benchmark both revisions with the same harness.', 'Queue depth counts pending plus running store transactions.', 'Bytes count completed writeFile payloads, not physical device writes or filesystem metadata.', 'RSS/heap are sampled and process-wide; synchronous peaks may be missed.', 'Concurrent request latency includes waiting for the single writer.', 'Pagination workload includes first and second page.', 'Gateway ingest includes draining asynchronous event persistence.', 'Synthetic fixtures only; no network targets or production data.'], rows }, null, 2) + '\n');
 } finally {
   fs.writeFile = originalWrite; syncBuiltinESMExports();
   await fs.rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
